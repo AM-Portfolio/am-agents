@@ -1,0 +1,26 @@
+apiVersion: am.spt/v1
+kind: ServiceLoadTest
+service: am-db-agent
+label: am-db-agent
+enabled: true
+runtime: python
+owners: [agents-team]
+description: DB agent HTTP API (OpenAPI via FastAPI)
+createdBy: agents-team
+updatedBy: agents-team
+createdAt: "2026-10-08"
+updatedAt: "2026-10-08"
+tags: [agents, python, fastapi]
+source:
+  repo: am-agents
+  path: db-agent/spt.yaml
+  team: agents-team
+traces:
+  - name: openapi
+    ref: /openapi.json
+targets:
+  dev: "https://am-dev.asrax.in/db"
+  preprod: "https://am-preprod.asrax.in/db"
+  prod: "https://am.asrax.in/db"
+openapi:
+  path: /openapi.json

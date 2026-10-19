@@ -1,0 +1,49 @@
+# .code-intelligence.yaml — am-agents (feature/agent-merge)
+enabled: true
+tool: gitnexus
+phase: local
+versions:
+  gitnexus: 1.6.9
+  graphifyy: 0.4.11
+production:
+  branch: main
+  embeddings: false
+  ci: false
+  mode: verify
+local:
+  sync_on_commit: true
+  sync_on_save: false
+  index_workspace: true
+  watch_debounce_sec: 30
+gitnexus:
+  skipAgentsMd: true
+  skipSkills: true
+  group_path: agents/am-agents
+capabilities:
+  domain: agents
+  surfaces:
+    - http
+    - temporal
+    - tool_map
+    - kafka
+  pdg: true
+  scan:
+    static:
+      - support-agent
+      - tool-agent
+      - gateway
+      - platform_worker
+      - db-agent
+      - ui-test-agent
+      - fin-api-testing-agent
+      - fin-portfolio-agent
+  flows:
+    - slug: alert-incident
+      tier: A
+      query: debug incident
+      entry_contract: POST /v1/workflows/alert-incident
+  links:
+    - to: observability/am-obs-platform
+      type: http
+      contract: POST /v1/events
+      role: provider

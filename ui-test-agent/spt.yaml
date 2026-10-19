@@ -1,0 +1,26 @@
+apiVersion: am.spt/v1
+kind: ServiceLoadTest
+service: am-ui-test-agent
+label: am-ui-test-agent
+enabled: true
+runtime: python
+owners: [agents-team]
+description: UI test agent HTTP API (OpenAPI via FastAPI)
+createdBy: agents-team
+updatedBy: agents-team
+createdAt: "2026-10-08"
+updatedAt: "2026-10-08"
+tags: [agents, python, fastapi]
+source:
+  repo: am-agents
+  path: ui-test-agent/spt.yaml
+  team: agents-team
+traces:
+  - name: openapi
+    ref: /openapi.json
+targets:
+  dev: "https://am-dev.asrax.in/ui-test"
+  preprod: "https://am-preprod.asrax.in/ui-test"
+  prod: "https://am.asrax.in/ui-test"
+openapi:
+  path: /openapi.json
