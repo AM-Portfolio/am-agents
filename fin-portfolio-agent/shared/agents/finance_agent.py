@@ -74,6 +74,7 @@ if settings.ENABLE_PORTFOLIO_ANALYSIS:
                 module="mcp_tools",
                 tool_count=mcp_count,
             )
+            # Catalog sync + index run from API startup (async); sync path may call boot_mcp_catalog.
         except Exception as mcp_err:
             log_agent_error(
                 logger,
@@ -181,17 +182,24 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
     
     retrieval_query = "\n".join(search_context)
 
+    from shared.core.config import settings as _settings
+    from shared.mcp_ext.tools import core_tool_schemas
+    from shared.tools.tool_index import merge_core_and_retrieved, retrieve_tools
+
     try:
-        from shared.tools.tool_index import retrieve_tools
-        relevant_tools = retrieve_tools(retrieval_query, top_k=10) if retrieval_query else TOOL_REGISTRY
+        retrieved = (
+            retrieve_tools(retrieval_query, top_k=_settings.MCP_RETRIEVE_TOP_K)
+            if retrieval_query
+            else []
+        )
+        relevant_tools = merge_core_and_retrieved(retrieved, max_tools=_settings.MCP_LLM_TOOLS_MAX)
     except Exception:
-        # Fallback to full registry if retrieval fails
-        relevant_tools = TOOL_REGISTRY
+        relevant_tools = core_tool_schemas()
 
     if not relevant_tools:
-        relevant_tools = TOOL_REGISTRY
+        relevant_tools = core_tool_schemas() or list(TOOL_REGISTRY)
 
-    # Wave C: static replies and forced tool on first agent pass for data questions.
+    # Precedence: static → playbook → workflow → forced → retrieve+LLM
     if isinstance(messages[-1], HumanMessage):
         user_text = str(messages[-1].content)
         static_reply = match_static_reply(user_text)
@@ -201,6 +209,55 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
                 "messages": [AIMessage(content=reply)],
                 "final_response": reply,
                 "tools_called": state.get("tools_called", []),
+            }
+
+        from shared.agents.playbooks import (
+            match_playbook,
+            run_playbook,
+            synthesize_playbook_answer,
+        )
+
+        pb = match_playbook(user_text)
+        if pb:
+            playbook_id, tool_names = pb
+            uid = user_id_var.get() or "anonymous"
+            pb_result = await run_playbook(playbook_id, tool_names, user_id=uid)
+            answer = sanitize_user_response(
+                synthesize_playbook_answer(playbook_id, pb_result.get("tool_data") or {})
+            )
+            return {
+                "messages": [AIMessage(content=answer)],
+                "final_response": answer,
+                "tools_called": pb_result.get("tools_called") or tool_names,
+                "tool_data": pb_result.get("tool_data") or {},
+            }
+
+        from shared.agents.workflows import (
+            match_workflow,
+            run_workflow,
+            synthesize_workflow_answer,
+        )
+
+        wf = match_workflow(user_text)
+        if wf:
+            workflow_id, wf_steps = wf
+            uid = user_id_var.get() or "anonymous"
+            wf_result = await run_workflow(
+                workflow_id, wf_steps, user_id=uid, user_text=user_text
+            )
+            answer = sanitize_user_response(
+                synthesize_workflow_answer(
+                    workflow_id,
+                    wf_result.get("tool_data") or {},
+                    skipped=wf_result.get("skipped") or [],
+                    intent=wf_result.get("intent") or {},
+                )
+            )
+            return {
+                "messages": [AIMessage(content=answer)],
+                "final_response": answer,
+                "tools_called": wf_result.get("tools_called") or [],
+                "tool_data": wf_result.get("tool_data") or {},
             }
 
         forced = match_data_question(user_text)
@@ -317,7 +374,15 @@ async def tools_node(state: AgentState) -> Dict[str, Any]:
         raw_args = func.get("arguments", "{}")
         args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
         uid = user_id_var.get()
-        if uid and uid not in {"anonymous", "-"} and name in _BIND_USERID_TOOLS:
+        needs_uid = name in _BIND_USERID_TOOLS
+        if not needs_uid:
+            try:
+                from shared.mcp_ext.tools import tool_needs_user_scope
+
+                needs_uid = tool_needs_user_scope(name)
+            except Exception:  # noqa: BLE001
+                needs_uid = False
+        if uid and uid not in {"anonymous", "-"} and needs_uid:
             args.setdefault("userId", uid)
 
         tools_executed.append(name)

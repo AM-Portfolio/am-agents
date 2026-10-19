@@ -99,3 +99,5 @@ def test_basket_static_reply():
 
     assert match_static_reply("List my investment baskets") == BASKET_UNAVAILABLE_REPLY
     assert match_static_reply("Show portfolio summary") is None
+    # Workflow owns suggest-from-gainers; static reply must not swallow it.
+    assert match_static_reply("suggest basket from gainers") is None

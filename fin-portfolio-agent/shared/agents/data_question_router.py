@@ -11,14 +11,16 @@ _GREETING = re.compile(
     re.IGNORECASE,
 )
 
+# List/view/manage only — "suggest basket from gainers" is a workflow, not this reply.
 _BASKET = re.compile(
-    r"\b(list|show|my|investment)?\s*baskets?\b|\binvestment\s+baskets?\b",
+    r"\b((list|show|view|manage|open)\s+(my\s+)?(investment\s+)?baskets?"
+    r"|my\s+(investment\s+)?baskets?|investment\s+baskets?)\b",
     re.IGNORECASE,
 )
 
 BASKET_UNAVAILABLE_REPLY = (
-    "Investment baskets aren't available in chat yet. "
-    "Open the Baskets section in the app to view or manage them."
+    "Listing or managing baskets in chat needs write tools or the Baskets app. "
+    "You can still ask to suggest a basket from gainers for a read-only idea."
 )
 
 # Words that must not be treated as ticker symbols when forced-routing quotes.
@@ -153,6 +155,14 @@ def match_static_reply(text: str) -> Optional[str]:
         return None
     if is_greeting(text):
         return None
+    # Workflows (e.g. suggest_basket_from_gainers) take precedence over basket static reply.
+    try:
+        from shared.agents.workflows import match_workflow
+
+        if match_workflow(text):
+            return None
+    except Exception:  # noqa: BLE001
+        pass
     if _BASKET.search(text):
         return BASKET_UNAVAILABLE_REPLY
     return None

@@ -69,7 +69,7 @@ def test_bind_userid_for_trade_and_analysis():
 
 def test_prompt_routes_market_vs_portfolio_movers():
     prompt = get_system_prompt(enable_portfolio=True)
-    assert PROMPT_VERSION == "1.2.0"
+    assert PROMPT_VERSION == "1.3.0"
     assert "get_market_movers" in prompt
     assert "get_top_movers" in prompt
     assert "get_recent_activity" in prompt
