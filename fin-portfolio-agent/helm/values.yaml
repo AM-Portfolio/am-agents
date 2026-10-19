@@ -14,7 +14,7 @@ global:
       enabled: false
 
 image:
-  repository: am-fin-agent
+  repository: am-agents/am-fin-agent
 
 replicaCount: 1
 language: python
@@ -46,6 +46,11 @@ env:
   AI_WRITE_TOOLS_ENABLED: "false"
   MCP_SERVER_URL: "http://am-mcp-server.am-apps-prod.svc.cluster.local:8080"
   MCP_BASE_URL: "http://am-mcp-server.am-apps-prod.svc.cluster.local:8080"
+  # Product catalog sync (see docs/MCP_CATALOG.md) — emptyDir cache at data/mcp-catalog.json
+  MCP_CATALOG_TTL_SECONDS: "21600"
+  MCP_RETRIEVE_MODE: "hybrid"
+  MCP_RETRIEVE_TOP_K: "12"
+  MCP_LLM_TOOLS_MAX: "20"
   ANALYSIS_BASE_URL: "http://am-analysis.am-apps-prod.svc.cluster.local:8080"
   AI_OBSERVATION_FORMAT: "toon"
   AI_TOOL_RESULT_MAX_ROWS: "20"

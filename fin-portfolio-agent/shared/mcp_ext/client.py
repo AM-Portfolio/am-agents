@@ -94,9 +94,35 @@ class McpClient:
             raise McpUnavailableError("MCP unreachable and AI_MCP_REQUIRED=true")
 
     async def list_tools(self) -> list[dict[str, Any]]:
-        # Not strictly needed by the agent since it reads from tools.py
-        # but provided for completeness.
-        return []
+        """Fetch full tools/list from am-mcp-server over SSE (catalog sync)."""
+        await self._assert_healthy()
+        token = await self._get_token(required=False)
+        headers = {"User-Agent": _UA}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        url = resolve_mcp_sse_url()
+        async with sse_client(url, headers=headers) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await session.list_tools()
+                tools = getattr(result, "tools", None) or []
+                out: list[dict[str, Any]] = []
+                for t in tools:
+                    if hasattr(t, "model_dump"):
+                        out.append(t.model_dump(by_alias=True, exclude_none=True))
+                    elif isinstance(t, dict):
+                        out.append(t)
+                    else:
+                        out.append(
+                            {
+                                "name": getattr(t, "name", ""),
+                                "description": getattr(t, "description", "") or "",
+                                "inputSchema": getattr(t, "inputSchema", None)
+                                or getattr(t, "input_schema", None)
+                                or {"type": "object", "properties": {}},
+                            }
+                        )
+                return out
 
     _MUTATE_USER_SCOPED = frozenset({
         "place_order",
@@ -110,11 +136,33 @@ class McpClient:
         from shared.mcp_ext.tools import USER_SCOPED_MCP_READ_TOOLS
         return USER_SCOPED_MCP_READ_TOOLS | self._MUTATE_USER_SCOPED
 
-    async def call_tool(self, name: str, args: dict[str, Any]) -> str:
-        await self._assert_healthy()
-        user_scoped = name in self._USER_SCOPED_TOOLS
+    def _is_user_scoped(self, name: str, *, user_scoped: bool | None = None) -> bool:
+        if user_scoped is not None:
+            return user_scoped
+        if name in self._USER_SCOPED_TOOLS:
+            return True
         try:
-            token = await self._get_token(required=user_scoped)
+            from shared.mcp_ext.catalog import CATALOG_SCHEMAS, schema_requires_user_id
+
+            schema = CATALOG_SCHEMAS.get(name)
+            if schema:
+                params = schema.get("function", {}).get("parameters") or {}
+                return schema_requires_user_id(params)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    async def call_tool(
+        self,
+        name: str,
+        args: dict[str, Any],
+        *,
+        user_scoped: bool | None = None,
+    ) -> str:
+        await self._assert_healthy()
+        scoped = self._is_user_scoped(name, user_scoped=user_scoped)
+        try:
+            token = await self._get_token(required=scoped)
         except McpAuthRequiredError as exc:
             err = str(exc)
             log_agent_error(logger, AgentLogEvent.MCP_CALL_ERROR, error=err, tool=name)
@@ -135,6 +183,7 @@ class McpClient:
             args=args,
             sse_url=url,
             jwt_user_id=jwt_user or "-",
+            user_scoped=scoped,
         )
 
         try:
@@ -155,6 +204,13 @@ class McpClient:
 
                     text_parts = [content.text for content in result.content if hasattr(content, "text")]
                     output = "\n".join(text_parts)
+                    if "UNAUTHORIZED" in output or '"status":401' in output or '"status": 401' in output:
+                        log_agent_error(
+                            logger,
+                            AgentLogEvent.MCP_CALL_ERROR,
+                            error="HTTP_401",
+                            tool=name,
+                        )
                     log_agent_event(
                         logger,
                         AgentLogEvent.MCP_CALL_END,
@@ -165,7 +221,13 @@ class McpClient:
 
         except httpx.HTTPStatusError as e:
             err = f"MCP '{name}' HTTP {e.response.status_code}: {e.response.text[:200]}"
-            log_agent_error(logger, AgentLogEvent.MCP_CALL_ERROR, error=err, tool=name)
+            log_agent_error(
+                logger,
+                AgentLogEvent.MCP_CALL_ERROR,
+                error=err,
+                tool=name,
+                status=e.response.status_code,
+            )
             return f'{{"error": "{err}"}}'
         except Exception as e:
             err = f"MCP '{name}' failed: {e}"

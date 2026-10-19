@@ -3,9 +3,12 @@ shared/mcp/tools.py - Registers MCP read tools into TOOL_REGISTRY.
 Read tools always registered. Mutate tools only when AI_WRITE_TOOLS_ENABLED=true.
 """
 from __future__ import annotations
+
 import logging
-from shared.mcp_ext.client import mcp_client
+import re
+
 from shared.core.config import settings
+from shared.mcp_ext.client import mcp_client
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +81,18 @@ def bound_mcp_user_id() -> str:
 
 def bind_mcp_tool_args(name: str, mcp_name: str, args: dict) -> dict:
     out = dict(args)
-    if name in _BIND_USERID_TOOLS or mcp_name in _BIND_USERID_TOOLS:
+    needs_user = name in _BIND_USERID_TOOLS or mcp_name in _BIND_USERID_TOOLS
+    if not needs_user:
+        try:
+            from shared.mcp_ext.catalog import CATALOG_SCHEMAS, schema_requires_user_id
+
+            schema = CATALOG_SCHEMAS.get(mcp_name) or CATALOG_SCHEMAS.get(name)
+            if schema:
+                params = schema.get("function", {}).get("parameters") or {}
+                needs_user = schema_requires_user_id(params)
+        except Exception:  # noqa: BLE001
+            pass
+    if needs_user:
         uid = bound_mcp_user_id()
         if uid:
             out["userId"] = uid
@@ -87,14 +101,109 @@ def bind_mcp_tool_args(name: str, mcp_name: str, args: dict) -> dict:
     return out
 
 
+def tool_needs_user_scope(name: str, mcp_name: str | None = None) -> bool:
+    mcp_name = mcp_name or _MCP_NAME_ALIASES.get(name, name)
+    if name in _BIND_USERID_TOOLS or mcp_name in USER_SCOPED_MCP_READ_TOOLS:
+        return True
+    try:
+        from shared.mcp_ext.catalog import CATALOG_SCHEMAS, schema_requires_user_id
+
+        schema = CATALOG_SCHEMAS.get(mcp_name) or CATALOG_SCHEMAS.get(name)
+        if schema:
+            return schema_requires_user_id(schema.get("function", {}).get("parameters") or {})
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def _mcp_tool(name: str):
     async def _impl(**kwargs) -> str:
         mcp_name = _MCP_NAME_ALIASES.get(name, name)
         args = bind_mcp_tool_args(name, mcp_name, kwargs)
-        return await mcp_client.call_tool(mcp_name, args)
+        return await mcp_client.call_tool(
+            mcp_name, args, user_scoped=tool_needs_user_scope(name, mcp_name)
+        )
 
     _impl.__name__ = name
     return _impl
+
+
+def _catalog_mcp_tool(mcp_name: str):
+    """Generic executor for long-tail catalog tools (not in core allowlist)."""
+
+    async def _impl(**kwargs) -> str:
+        args = bind_mcp_tool_args(mcp_name, mcp_name, kwargs)
+        return await mcp_client.call_tool(
+            mcp_name, args, user_scoped=tool_needs_user_scope(mcp_name, mcp_name)
+        )
+
+    _impl.__name__ = "catalog_" + re.sub(r"[^0-9a-zA-Z_]", "_", mcp_name)[:80]
+    return _impl
+
+
+def core_tool_schemas() -> list[dict]:
+    """OpenAI tool schemas for the core allowlist (always merged into LLM tools)."""
+    from shared.tools.registry import TOOL_REGISTRY
+
+    allow = mcp_agent_tool_allowlist()
+    out: list[dict] = []
+    seen: set[str] = set()
+    for tool in TOOL_REGISTRY:
+        name = tool.get("function", {}).get("name")
+        if name in allow and name not in seen:
+            out.append({k: v for k, v in tool.items() if k != "_meta"})
+            seen.add(name)
+    for name, desc, params in _READ_TOOLS:
+        if name in seen:
+            continue
+        if name not in allow:
+            continue
+        out.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": desc,
+                    "parameters": params,
+                },
+            }
+        )
+        seen.add(name)
+    if settings.AI_WRITE_TOOLS_ENABLED:
+        for name, desc, params in _MUTATE_TOOLS:
+            if name in seen:
+                continue
+            out.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": desc,
+                        "parameters": params,
+                    },
+                }
+            )
+            seen.add(name)
+    return out
+
+
+def register_catalog_executors() -> int:
+    """Register generic MCP executors for catalog tools not already in _TOOL_IMPL."""
+    from shared.mcp_ext.catalog import CATALOG_SCHEMAS
+    from shared.tools.registry import _TOOL_IMPL
+
+    added = 0
+    core_names = mcp_agent_tool_allowlist()
+    for name in CATALOG_SCHEMAS:
+        if name in core_names:
+            continue
+        if name in _TOOL_IMPL:
+            continue
+        # Also skip agent alias that maps to same MCP name
+        _TOOL_IMPL[name] = _catalog_mcp_tool(name)
+        added += 1
+    logger.info("register_catalog_executors: added=%d catalog=%d", added, len(CATALOG_SCHEMAS))
+    return added
 
 
 _READ_TOOLS = [

@@ -72,9 +72,22 @@ app.add_middleware(LoggingMiddleware)
 @app.on_event("startup")
 async def _log_runtime_config() -> None:
     from shared.core.config import settings
+    from shared.mcp_ext.catalog import boot_mcp_catalog, get_catalog_meta, get_catalog_status
     from shared.observability.langfuse_tracer import start_langfuse_worker
 
     await start_langfuse_worker()
+    catalog_status = "core_only"
+    try:
+        catalog_status = await boot_mcp_catalog()
+    except Exception as exc:  # noqa: BLE001
+        log_agent_error(
+            logger,
+            AgentLogEvent.MCP_CATALOG_SYNC,
+            error=exc,
+            phase="boot",
+            exc_info=True,
+        )
+    meta = get_catalog_meta()
     log_agent_event(
         logger,
         AgentLogEvent.STARTUP,
@@ -85,6 +98,9 @@ async def _log_runtime_config() -> None:
         mcp_auth_disabled=settings.MCP_GATEWAY_AUTH_DISABLED,
         langfuse=settings.LANGFUSE_ENABLED,
         prompt=settings.LANGFUSE_PROMPT_NAME,
+        catalog_status=catalog_status or get_catalog_status(),
+        catalog_count=meta.get("count", 0),
+        catalog_indexed=meta.get("indexed", 0),
     )
 
 

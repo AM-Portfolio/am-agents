@@ -31,6 +31,10 @@ class AgentLogEvent:
     MCP_CALL_END = "mcp_call_end"
     MCP_CALL_ERROR = "mcp_call_error"
     MCP_HEALTH_FAIL = "mcp_health_fail"
+    MCP_CATALOG_SYNC = "mcp_catalog_sync"
+    MCP_RETRIEVE = "mcp_retrieve"
+    PLAYBOOK_HIT = "playbook_hit"
+    WORKFLOW_HIT = "workflow_hit"
 
     # Startup / config
     STARTUP = "fin_agent_startup"

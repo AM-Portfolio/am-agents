@@ -152,6 +152,18 @@ class Config:
     AI_MCP_REQUIRED: bool = os.getenv("AI_MCP_REQUIRED", "false").lower() in {"1", "true", "yes"}
     AI_WRITE_TOOLS_ENABLED: bool = os.getenv("AI_WRITE_TOOLS_ENABLED", "false").lower() in {"1", "true", "yes"}
 
+    # Full MCP product catalog (sync + retrieve); never dump into LLM tools=
+    MCP_CATALOG_REFRESH: bool = os.getenv("MCP_CATALOG_REFRESH", "").lower() in {"1", "true", "yes"}
+    MCP_CATALOG_TTL_SECONDS: int = int(os.getenv("MCP_CATALOG_TTL_SECONDS", str(6 * 3600)))
+    MCP_CATALOG_SYNC_TIMEOUT_SECONDS: float = float(
+        os.getenv("MCP_CATALOG_SYNC_TIMEOUT_SECONDS", "20.0")
+    )
+    MCP_CATALOG_PATH: str = os.getenv("MCP_CATALOG_PATH", "data/mcp-catalog.json").strip()
+    # hybrid = vector+keyword; keyword = lexical only (no sentence-transformers)
+    MCP_RETRIEVE_MODE: str = os.getenv("MCP_RETRIEVE_MODE", "hybrid").strip().lower()
+    MCP_RETRIEVE_TOP_K: int = int(os.getenv("MCP_RETRIEVE_TOP_K", "12"))
+    MCP_LLM_TOOLS_MAX: int = int(os.getenv("MCP_LLM_TOOLS_MAX", "20"))
+
     # ---------------------------------------------------------------------------
     # Phase 1 — Session / conversation history caps
     # ---------------------------------------------------------------------------
