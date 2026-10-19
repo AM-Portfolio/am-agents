@@ -1,0 +1,27 @@
+apiVersion: am.spt/v1
+kind: ServiceLoadTest
+service: am-fin-agent
+label: am-fin-agent
+enabled: true
+runtime: python
+owners: [agents-team]
+description: Fin portfolio agent HTTP API (OpenAPI via FastAPI)
+createdBy: agents-team
+updatedBy: agents-team
+createdAt: "2026-10-08"
+updatedAt: "2026-10-08"
+tags: [agents, python, fastapi]
+source:
+  repo: am-agents
+  path: fin-portfolio-agent/spt.yaml
+  team: agents-team
+traces:
+  - name: openapi
+    ref: /openapi.json
+targets:
+  # Public path /ai (preprod/prod). Dig may share /tools with tool-agent — prefer /ai.
+  dev: "https://am-dev.asrax.in/ai"
+  preprod: "https://am-preprod.asrax.in/ai"
+  prod: "https://am.asrax.in/ai"
+openapi:
+  path: /openapi.json

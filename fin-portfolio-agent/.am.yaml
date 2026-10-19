@@ -7,12 +7,14 @@ runtime: python
 language: python
 dockerfile: Dockerfile
 context: .
-image: ghcr.io/am-portfolio/am-fin-agent
+# Nested GHCR path required for Contabo gitops pin/roll (am-gitops image-tags).
+image: ghcr.io/am-portfolio/am-agents/am-fin-agent
 github:
   repo: AM-Portfolio/am-agents
   deploy_workflow: deploy-am-fin-agent.yml
   service: am-fin-agent
-  ref: feature/am-agents/ai_chat
+  ref: main
 deploy:
-  via: actions
+  # Laptop dig/dev: prefer Contabo gitops (override with --via helm if needed).
+  via: gitops
   rebuild: on-change
