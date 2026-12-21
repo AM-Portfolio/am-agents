@@ -1,0 +1,179 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Fin Agents 2.0 - Local to Production",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    {
+      "id": "local",
+      "label": "Local"
+    },
+    {
+      "id": "ci",
+      "label": "GitHub CI"
+    },
+    {
+      "id": "env",
+      "label": "Environments"
+    }
+  ],
+  "phases": [
+    {
+      "id": "a",
+      "label": "Build",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "b",
+      "label": "Verify",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "c",
+      "label": "Release",
+      "fromCol": 4,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "groups": [],
+  "mainPath": [
+    "code",
+    "tests",
+    "pr",
+    "dev",
+    "pre",
+    "gate",
+    "prod"
+  ],
+  "nodes": [
+    {
+      "id": "code",
+      "lane": "local",
+      "col": 0,
+      "type": "frontend",
+      "label": "Code",
+      "sublabel": "feature branch",
+      "width": 132
+    },
+    {
+      "id": "tests",
+      "lane": "local",
+      "col": 1,
+      "type": "backend",
+      "label": "Unit tests",
+      "sublabel": "pytest + evals",
+      "width": 132
+    },
+    {
+      "id": "pr",
+      "lane": "ci",
+      "col": 2,
+      "type": "messagebus",
+      "label": "PR + image",
+      "sublabel": "am-fin-agent to GHCR",
+      "width": 132
+    },
+    {
+      "id": "dev",
+      "lane": "env",
+      "col": 3,
+      "type": "cloud",
+      "label": "Dev",
+      "sublabel": "probe + smoke",
+      "width": 132
+    },
+    {
+      "id": "pre",
+      "lane": "env",
+      "col": 4,
+      "type": "cloud",
+      "label": "Preprod",
+      "sublabel": "real JWT + evals",
+      "width": 132
+    },
+    {
+      "id": "gate",
+      "lane": "ci",
+      "col": 4,
+      "type": "security",
+      "label": "Approval",
+      "sublabel": "GitHub Environment",
+      "width": 132
+    },
+    {
+      "id": "prod",
+      "lane": "env",
+      "col": 5,
+      "type": "cloud",
+      "label": "Prod",
+      "sublabel": "flag off, then on",
+      "width": 132
+    }
+  ],
+  "edges": [
+    {
+      "id": "d1",
+      "from": "code",
+      "to": "tests",
+      "variant": "emphasis"
+    },
+    {
+      "id": "d2",
+      "from": "tests",
+      "to": "pr",
+      "variant": "emphasis"
+    },
+    {
+      "id": "d3",
+      "from": "pr",
+      "to": "dev",
+      "variant": "emphasis",
+      "label": "deploy"
+    },
+    {
+      "id": "d4",
+      "from": "dev",
+      "to": "pre",
+      "variant": "emphasis"
+    },
+    {
+      "id": "d5",
+      "from": "pre",
+      "to": "gate",
+      "label": "signed off",
+      "variant": "security"
+    },
+    {
+      "id": "d6",
+      "from": "gate",
+      "to": "prod",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Each step proves",
+      "items": [
+        "Tests: logic and tool wiring",
+        "Dev: tools work with a real JWT",
+        "Preprod: evals and write safety"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Prod",
+      "items": [
+        "Approval before deploy",
+        "Write flag stays off until signed off",
+        "Any failure: fix, retest; in prod roll back to the previous image tag"
+      ]
+    }
+  ]
+}

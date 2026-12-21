@@ -256,101 +256,161 @@ async def chat_stream(
 
 @app.post("/api/v1/ai/feedback")
 async def feedback(payload: dict):
-    logger.info("Received user feedback: %s", payload)
-    return {"status": "ok", "message": "Feedback recorded"}
+    from shared.observability.feedback import parse_feedback
+    from shared.observability.langfuse_tracer import fin_tracer
+
+    parsed = parse_feedback(payload)
+    if parsed is None:
+        # Keep old clients working: accept, but nothing to score.
+        logger.info("Feedback not scorable (keys=%s)", sorted(payload.keys()) if isinstance(payload, dict) else [])
+        return {"status": "ok", "message": "Feedback received", "recorded": False}
+    recorded = await fin_tracer.record_score(
+        parsed.trace_id, "user_feedback", parsed.value, comment=parsed.comment
+    )
+    logger.info("Feedback trace_id=%s value=%s recorded=%s", parsed.trace_id, parsed.value, recorded)
+    return {"status": "ok", "message": "Feedback recorded", "recorded": recorded}
 
 
 @app.post("/api/v1/ai/actions/confirm")
 async def confirm_action(payload: dict, request: Request):
     """
-    Phase 4 HITL action confirmation endpoint.
-    Executes the 'place_smart_order' MCP tool bypassing the LLM.
+    Generic HITL action confirmation endpoint covering risk tiers T1–T3.
+    Verifies JWT signature & scope, enforces user ownership, single-use expiry,
+    Redis/shared idempotency, and executes the MCP write tool bypassing the LLM.
     """
-    confirm_token = payload.get("confirmToken")
+    from shared.actions.confirm_store import (
+        ConfirmActionError,
+        RISK_TIER_SCOPES,
+        confirm_store,
+        record_action_audit,
+    )
+    from shared.context.jwt_context import JwtVerificationError, verify_confirm_jwt
+    from shared.core.config import settings
+    from shared.mcp_ext.client import mcp_client
+
+    confirm_token = (payload.get("confirmToken") or "").strip()
     if not confirm_token:
         raise HTTPException(status_code=400, detail="Missing confirmToken in payload")
-        
-    idempotency_key = request.headers.get("Idempotency-Key") or payload.get("idempotencyKey")
-    
-    # Phase 4 Idempotency Check
-    if idempotency_key:
-        # In a real app, check Redis. Here we check a local mock store.
-        if getattr(app.state, "idempotency_store", None) is None:
-            app.state.idempotency_store = set()
-        if idempotency_key in app.state.idempotency_store:
-            return {"status": "confirmed", "message": "Action already executed (idempotency hit)."}
-        app.state.idempotency_store.add(idempotency_key)
-        
-    # Phase 4 Security: Scope check (mock for now)
+
+    trace_id = request.headers.get("x-trace-id") or str(uuid.uuid4())
     auth_header = request.headers.get("Authorization", "")
-    if "Bearer " in auth_header:
-        token = auth_header.split(" ")[1]
-        import base64
-        try:
-            parts = token.split(".")
-            if len(parts) == 3:
-                payload_json = base64.b64decode(parts[1] + "==").decode("utf-8")
-                import json
-                jwt_data = json.loads(payload_json)
-                scopes = jwt_data.get("scope", "")
-                if "ai:trade:write" not in scopes:
-                    logger.warning(f"Rejecting confirm: missing ai:trade:write scope. Scopes found: {scopes}")
-                    raise HTTPException(status_code=403, detail="Missing required scope: ai:trade:write")
-        except Exception:
-            pass # fallback to accept for local demo if malformed
-            
-    # Audit trail variables
-    user_id = payload.get("userId") or request.headers.get("x-user-id", "unknown")
-    trace_id = request.headers.get("x-trace-id", str(uuid.uuid4()))
-    import datetime
-    timestamp = datetime.datetime.utcnow().isoformat()
-        
-    logger.info(f"Received HITL confirm action for token: {confirm_token} from user: {user_id}")
-    
-    # We call the local python tool
+
+    pending = confirm_store.get(confirm_token)
+    risk_tier = pending.risk_tier if pending else "T3"
+    required_scopes = RISK_TIER_SCOPES.get(risk_tier, ("ai:trade:write",))
+
+    # 1. Fail-closed JWT signature, exp, sub, and scope verification (never swallowed).
     try:
-        from shared.tools.smart_order import place_smart_order
-        import json
-        result_str = place_smart_order(confirmToken=confirm_token)
-        result = json.loads(result_str)
-        if "error" in result:
-            raise HTTPException(status_code=400, detail=result["error"])
-            
-        # Phase 4 Audit Trail
-        audit_log = {
-            "event": "HITL_CONFIRM",
-            "userId": user_id,
-            "token": confirm_token,
-            "tool": "place_smart_order",
-            "result": "SUCCESS",
-            "timestamp": timestamp,
-            "traceId": trace_id
-        }
-        logger.warning(f"AUDIT LOG: {json.dumps(audit_log)}")
-        
-        return {
+        verified = verify_confirm_jwt(auth_header, required_scopes=required_scopes)
+    except JwtVerificationError as exc:
+        record_action_audit(
+            event="HITL_REJECTED",
+            user_id="unauthenticated",
+            trace_id=trace_id,
+            confirm_token=confirm_token,
+            tool_name=pending.tool_name if pending else "unknown",
+            risk_tier=risk_tier,
+            status="REJECTED",
+            detail=exc.detail,
+        )
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    user_id = verified["sub"]
+
+    # 2. Shared idempotency check (keyed per user so users cannot read others' results).
+    idempotency_key = (
+        request.headers.get("Idempotency-Key") or payload.get("idempotencyKey") or ""
+    ).strip()
+    scoped_idem_key = f"{user_id}:{idempotency_key}" if idempotency_key else ""
+    if scoped_idem_key:
+        cached = confirm_store.get_idempotent_result(scoped_idem_key)
+        if cached is not None:
+            return {**cached, "idempotentReplay": True}
+
+    # 3. Single-use, user-bound, non-expired token consumption.
+    try:
+        action = confirm_store.consume(confirm_token=confirm_token, user_id=user_id)
+    except ConfirmActionError as exc:
+        record_action_audit(
+            event="HITL_REJECTED",
+            user_id=user_id,
+            trace_id=trace_id,
+            confirm_token=confirm_token,
+            tool_name=pending.tool_name if pending else "unknown",
+            risk_tier=risk_tier,
+            status="REJECTED",
+            detail=exc.detail,
+        )
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    if not settings.AI_WRITE_TOOLS_ENABLED:
+        record_action_audit(
+            event="HITL_REJECTED",
+            user_id=user_id,
+            trace_id=trace_id,
+            confirm_token=confirm_token,
+            tool_name=action.tool_name,
+            risk_tier=action.risk_tier,
+            status="REJECTED",
+            detail="AI_WRITE_TOOLS_ENABLED is false",
+        )
+        raise HTTPException(status_code=403, detail="Write tools are disabled in this environment")
+
+    record_action_audit(
+        event="HITL_CONFIRMED",
+        user_id=user_id,
+        trace_id=trace_id,
+        confirm_token=confirm_token,
+        tool_name=action.tool_name,
+        risk_tier=action.risk_tier,
+        status="CONFIRMED",
+    )
+
+    # 4. Execute MCP write tool directly with JWT `sub` as owner (ignore any LLM userId).
+    exec_args = {**action.args, "userId": user_id}
+    try:
+        raw_result = await mcp_client.call_tool(action.tool_name, exec_args)
+        try:
+            parsed_result = json.loads(raw_result) if isinstance(raw_result, str) else raw_result
+        except json.JSONDecodeError:
+            parsed_result = {"raw": raw_result}
+
+        record_action_audit(
+            event="HITL_EXECUTED",
+            user_id=user_id,
+            trace_id=trace_id,
+            confirm_token=confirm_token,
+            tool_name=action.tool_name,
+            risk_tier=action.risk_tier,
+            status="SUCCESS",
+        )
+        response_body = {
             "status": "confirmed",
             "confirmToken": confirm_token,
+            "tool": action.tool_name,
+            "riskTier": action.risk_tier,
+            "traceId": trace_id,
             "message": "Action confirmed and executed successfully.",
-            "data": result
+            "data": parsed_result,
         }
+        if scoped_idem_key:
+            confirm_store.set_idempotent_result(scoped_idem_key, response_body)
+        return response_body
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"Failed to execute place_smart_order: {e}")
-        # Phase 4 Audit Trail Failure
-        audit_log = {
-            "event": "HITL_CONFIRM",
-            "userId": user_id,
-            "token": confirm_token,
-            "tool": "place_smart_order",
-            "result": "FAILURE",
-            "reason": str(e),
-            "timestamp": timestamp,
-            "traceId": trace_id
-        }
-        logger.warning(f"AUDIT LOG: {json.dumps(audit_log)}")
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.error("Failed to execute confirmed action %s: %s", action.tool_name, exc)
+        record_action_audit(
+            event="HITL_FAILED",
+            user_id=user_id,
+            trace_id=trace_id,
+            confirm_token=confirm_token,
+            tool_name=action.tool_name,
+            risk_tier=action.risk_tier,
+            status="FAILURE",
+            detail=str(exc),
+        )
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/health")

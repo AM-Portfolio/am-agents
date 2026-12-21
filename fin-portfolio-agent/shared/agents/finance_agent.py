@@ -459,6 +459,21 @@ class FinanceAgent:
         trace_id_var.set(trace_id)
         reset_turn_token_budget()
 
+        from shared.guardrail.inbound import check_inbound
+
+        guard = check_inbound(message, user_id, trace_id)
+        if guard.blocked:
+            blocked_msg = guard.reason or "That request is not permitted."
+            return AiIntentResponse(
+                message=blocked_msg,
+                widgetId=WidgetId.ERROR,
+                widgetParams={"error": "GUARDRAIL_BLOCKED", "userId": user_id},
+                sessionId=session_id,
+                toolsUsed=[],
+                traceId=trace_id,
+                tokensUsed=0,
+            )
+
         await fin_tracer.start_chat_trace(
             trace_id,
             user_id=user_id,
@@ -577,6 +592,15 @@ class FinanceAgent:
         session_id_var.set(session_id)
         trace_id_var.set(trace_id)
         reset_turn_token_budget()
+
+        from shared.guardrail.inbound import check_inbound
+
+        guard = check_inbound(message, user_id, trace_id)
+        if guard.blocked:
+            blocked_msg = guard.reason or "That request is not permitted."
+            yield token_event(blocked_msg, trace_id).to_sse()
+            yield done_event([], trace_id, session_id, tokens_used=0).to_sse()
+            return
 
         await fin_tracer.start_chat_trace(
             trace_id,

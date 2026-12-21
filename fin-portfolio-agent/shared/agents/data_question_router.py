@@ -153,8 +153,6 @@ def match_static_reply(text: str) -> Optional[str]:
         return None
     if is_greeting(text):
         return None
-    if _BASKET.search(text):
-        return BASKET_UNAVAILABLE_REPLY
     return None
 
 

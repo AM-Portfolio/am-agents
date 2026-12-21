@@ -1,4 +1,5 @@
 """Agent read-tool registry must stay aligned with MCP_TOOL_CATALOG.md."""
+
 from shared.mcp_ext.tools import (
     MCP_CATALOG_READ_TOOLS,
     PHANTOM_AGENT_TOOLS,
@@ -12,16 +13,18 @@ from shared.formatters.intent_formatter import resolve_intent
 from shared.schemas.intent import WidgetId
 
 
-REQUIRED_READ_TOOLS = frozenset({
-    "get_market_movers",
-    "get_stock_quote",
-    "get_indices_data",
-    "get_recent_activity",
-    "get_sector_allocation",
-    "get_market_cap_allocation",
-    "get_portfolio_summary",
-    "get_holdings_list",
-})
+REQUIRED_READ_TOOLS = frozenset(
+    {
+        "get_market_movers",
+        "get_stock_quote",
+        "get_indices_data",
+        "get_recent_activity",
+        "get_sector_allocation",
+        "get_market_cap_allocation",
+        "get_portfolio_summary",
+        "get_holdings_list",
+    }
+)
 
 
 def _resolved_mcp_name(agent_name: str) -> str:
@@ -32,7 +35,9 @@ def test_read_tools_resolve_to_mcp_catalog():
     register_mcp_tools(override=True)
     for name, _, _ in _READ_TOOLS:
         mcp_name = _resolved_mcp_name(name)
-        assert mcp_name in MCP_CATALOG_READ_TOOLS, f"{name} -> {mcp_name} not on MCP catalog"
+        assert mcp_name in MCP_CATALOG_READ_TOOLS, (
+            f"{name} -> {mcp_name} not on MCP catalog"
+        )
 
 
 def test_phantom_tools_not_registered():
@@ -53,13 +58,25 @@ def test_bind_userid_for_trade_and_analysis():
     import base64
     import json
 
-    header = base64.urlsafe_b64encode(json.dumps({"alg": "none"}).encode()).decode().rstrip("=")
-    payload = base64.urlsafe_b64encode(json.dumps({"sub": "jwt-trade-1"}).encode()).decode().rstrip("=")
+    header = (
+        base64.urlsafe_b64encode(json.dumps({"alg": "none"}).encode())
+        .decode()
+        .rstrip("=")
+    )
+    payload = (
+        base64.urlsafe_b64encode(json.dumps({"sub": "jwt-trade-1"}).encode())
+        .decode()
+        .rstrip("=")
+    )
     token = f"{header}.{payload}.sig"
     auth_token_var.set(f"Bearer {token}")
     user_id_var.set("ctx-user")
     try:
-        for tool in ("get_recent_activity", "get_sector_allocation", "get_market_cap_allocation"):
+        for tool in (
+            "get_recent_activity",
+            "get_sector_allocation",
+            "get_market_cap_allocation",
+        ):
             args = bind_mcp_tool_args(tool, tool, {"userId": "spoof"})
             assert args["userId"] == "jwt-trade-1", tool
     finally:
@@ -69,13 +86,22 @@ def test_bind_userid_for_trade_and_analysis():
 
 def test_prompt_routes_market_vs_portfolio_movers():
     prompt = get_system_prompt(enable_portfolio=True)
-    assert PROMPT_VERSION == "1.2.0"
+    assert PROMPT_VERSION == "1.6.0"
     assert "get_market_movers" in prompt
     assert "get_top_movers" in prompt
     assert "get_recent_activity" in prompt
     assert "get_trade_history" in prompt
     assert "get_sector_allocation" in prompt
-    assert "Portfolio" in prompt and "Market" in prompt and "Trade" in prompt and "Analysis" in prompt
+    assert "get_basket_opportunities" in prompt
+    assert "get_journal_summary" in prompt
+    assert (
+        "Portfolio" in prompt
+        and "Market" in prompt
+        and "Trade" in prompt
+        and "Analysis" in prompt
+        and "Basket" in prompt
+        and "Journal" in prompt
+    )
     assert "get_fund_details" not in prompt
     assert "get_basket_list" not in prompt
 

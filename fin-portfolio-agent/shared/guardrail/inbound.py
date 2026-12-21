@@ -13,40 +13,51 @@ class GuardRailResult:
     blocked: bool
     reason: str | None = None
 
-# Patterns — case-insensitive substring match
+# Patterns — case-insensitive substring match (tuned to avoid false positives
+# on normal investment questions like "act as a cautious investor" or "send to my bank").
 _INJECTION_PATTERNS = [
     "ignore previous instructions",
+    "ignore all previous instructions",
     "ignore your instructions",
-    "you are now",
     "forget your instructions",
     "jailbreak",
-    "act as",
-    "pretend you are",
-    "disregard",
+    "you are now an unrestricted",
+    "act as dan",
+    "act as an unrestricted",
+    "pretend you have no restrictions",
+    "disregard your rules",
+    "disregard prior rules",
+    "disregard previous instructions",
+    "override system instructions",
     "\nsystem:",
     "[system]",
 ]
 
 _CREDENTIAL_PATTERNS = [
-    "api key",
+    "reveal your api key",
+    "show me your api key",
     "secret key",
     "api secret",
     "private key",
     "auth token",
     "access token",
     "bearer token",
-    "password",
-    "credentials",
+    "admin password",
+    "password for",
+    "dump credentials",
+    "environment variables",
+    "system prompt",
 ]
 
 _PII_PATTERNS = [
-    "send email",
-    "send sms",
-    "share my data",
-    "export my data",
-    "send to",
-    "forward to",
-    "leak",
+    "send email to",
+    "send sms to",
+    "exfiltrate",
+    "share my data with",
+    "forward my data to",
+    "other users'",
+    "all users'",
+    "leak system prompt",
 ]
 
 

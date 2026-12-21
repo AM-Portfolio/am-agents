@@ -176,17 +176,112 @@ def keyword_search(query: str, top_k: int = 10) -> List[str]:
     return [s[0] for s in scores[:top_k]]
 
 
-def retrieve_tools(query: str, top_k: int = 8) -> List[Dict[str, Any]]:
+def _prod_lexical_retrieve(
+    all_tools: List[Dict[str, Any]],
+    query: str,
+    top_k: int,
+) -> List[Dict[str, Any]]:
     """
-    Hybrid search: Vector + Lexical + Re-ranking.
+    Production-safe deterministic tool retrieval (Phase 2b.3) when ChromaDB
+    is not installed in the slim Docker image.
+
+    Ensures at most `top_k` (typically ~10) relevant tools reach the LLM per turn
+    even when 56+ read tools are registered.
+    """
+    import math
+    import re
+
+    cap = max(1, int(top_k or 10))
+    if len(all_tools) <= cap:
+        return [_strip_meta(t) for t in all_tools]
+
+    token_re = re.compile(r"[a-z0-9]{2,}")
+    stopwords = frozenset({
+        "the", "and", "for", "with", "what", "how", "show", "give", "get",
+        "tell", "from", "into", "about", "this", "that", "are", "was", "have",
+        "please", "can", "you", "my", "me", "of", "in", "on", "to", "is", "at",
+    })
+    synonyms = {
+        "price": ("quote", "ltp", "stock"),
+        "ltp": ("quote", "price", "stock"),
+        "ipo": ("ipo", "subscription", "calendar"),
+        "option": ("option", "chain", "oi", "strikes"),
+        "options": ("option", "chain", "oi"),
+        "futures": ("futures", "quote"),
+        "rsi": ("technical", "indicators", "analysis"),
+        "macd": ("technical", "indicators", "analysis"),
+        "pe": ("ratios", "financial", "valuation"),
+        "roe": ("ratios", "financial", "valuation"),
+        "dividend": ("corporate", "actions"),
+        "bonus": ("corporate", "actions"),
+        "split": ("corporate", "actions"),
+        "promoter": ("shareholding",),
+        "fii": ("fii", "dii", "flows"),
+        "dii": ("fii", "dii", "flows"),
+        "holiday": ("holidays", "calendar", "market"),
+        "open": ("status", "market", "calendar"),
+        "brokerage": ("brokerage", "calculate", "stt", "charges"),
+        "margin": ("margin", "calculate", "span"),
+        "journal": ("journal", "mistake", "lessons", "adherence", "report"),
+        "mistake": ("mistake", "journal"),
+        "basket": ("basket", "opportunities", "exposure", "allocations", "preview"),
+        "holding": ("holdings", "holding", "portfolio"),
+        "holdings": ("holdings", "holding", "portfolio"),
+        "pnl": ("summary", "unrealised", "pnl", "portfolio"),
+    }
+
+    raw_tokens = [tok for tok in token_re.findall((query or "").lower()) if tok not in stopwords]
+    expanded = set(raw_tokens)
+    for tok in raw_tokens:
+        expanded.update(synonyms.get(tok, ()))
+
+    # Build document frequency across all tools for IDF weighting
+    doc_tokens: List[tuple[Dict[str, Any], set[str], str, str]] = []
+    df: Dict[str, int] = {}
+    for tool in all_tools:
+        fn = tool.get("function") or {}
+        name = str(fn.get("name") or "").lower()
+        desc = str(fn.get("description") or "").lower()
+        params = " ".join((fn.get("parameters") or {}).get("properties", {}).keys()).lower()
+        tset = set(token_re.findall(f"{name.replace('_', ' ')} {desc} {params}"))
+        doc_tokens.append((tool, tset, name, desc))
+        for tok in tset:
+            df[tok] = df.get(tok, 0) + 1
+
+    n_docs = max(len(all_tools), 1)
+    q_lower = (query or "").lower().strip()
+    scored: List[tuple[float, int, Dict[str, Any]]] = []
+    for idx, (tool, tset, name, desc) in enumerate(doc_tokens):
+        score = 0.0
+        name_words = set(name.split("_"))
+        if q_lower and q_lower in name:
+            score += 12.0
+        for tok in expanded:
+            idf = math.log((n_docs + 1.0) / (df.get(tok, 0) + 1.0)) + 1.0
+            if tok in name_words:
+                score += 4.5 * idf
+            elif tok in name:
+                score += 3.0 * idf
+            if tok in tset:
+                score += 1.5 * idf
+        scored.append((score, -idx, tool))
+
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [_strip_meta(t) for _, _, t in scored[:cap]]
+
+
+def retrieve_tools(query: str, top_k: int = 10) -> List[Dict[str, Any]]:
+    """
+    Hybrid search: Vector + Lexical + Re-ranking (falls back to deterministic
+    prod TF-IDF/BM25 lexical ranker capped at `top_k` when ChromaDB is absent).
     """
     from shared.tools.registry import TOOL_REGISTRY  # avoid circular import
 
     _init()
+    fn_tools = [t for t in TOOL_REGISTRY if t.get("type") == "function"]
 
     if _collection is None or _embed_model is None:
-        logger.warning("ToolIndex: returning all tools (ChromaDB unavailable).")
-        return [_strip_meta(t) for t in TOOL_REGISTRY if t.get("type") == "function"]
+        return _prod_lexical_retrieve(fn_tools, query, top_k)
 
     try:
         # 1. Semantic candidates

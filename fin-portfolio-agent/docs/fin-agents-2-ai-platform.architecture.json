@@ -1,0 +1,334 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Fin Agents 2.0 - Target AI Platform",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "read-path",
+        "label": "Read + RAG path",
+        "focus": [
+          "users",
+          "api",
+          "core",
+          "rag",
+          "emb",
+          "mcp",
+          "services"
+        ],
+        "note": "Live numbers come from MCP tools. RAG adds rules, research and the user's own notes, with citations."
+      },
+      {
+        "id": "write-path",
+        "label": "Write with confirm",
+        "focus": [
+          "users",
+          "core",
+          "hitl",
+          "mcp",
+          "services"
+        ],
+        "note": "The agent only proposes. A write runs after the user confirms in the app."
+      },
+      {
+        "id": "quality-loop",
+        "label": "Fallback + evals",
+        "focus": [
+          "core",
+          "llm",
+          "evals"
+        ],
+        "note": "Three-tier LLM fallback with a circuit breaker, plus evals that gate every release."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "users",
+      "type": "external",
+      "label": "AM Investment app",
+      "sublabel": "iOS / Android / web",
+      "pos": [
+        40,
+        300
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "auth",
+      "type": "security",
+      "label": "Keycloak",
+      "sublabel": "user JWT",
+      "pos": [
+        40,
+        150
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "sub = userId"
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Fin Agent API",
+      "sublabel": "FastAPI",
+      "pos": [
+        270,
+        300
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "core",
+      "type": "backend",
+      "label": "Agent core",
+      "sublabel": "LangGraph + prompts",
+      "pos": [
+        500,
+        300
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "34 tools"
+    },
+    {
+      "id": "mcp",
+      "type": "backend",
+      "label": "MCP server",
+      "sublabel": "27 reads + 7 writes",
+      "pos": [
+        730,
+        300
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "services",
+      "type": "backend",
+      "label": "AM services",
+      "sublabel": "trade / journal / basket",
+      "pos": [
+        950,
+        300
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "rag",
+      "type": "database",
+      "label": "Qdrant RAG",
+      "sublabel": "knowledge / research / memory",
+      "pos": [
+        500,
+        150
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "NEW"
+    },
+    {
+      "id": "emb",
+      "type": "cloud",
+      "label": "Embeddings",
+      "sublabel": "LiteLLM /embeddings",
+      "pos": [
+        730,
+        150
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "NEW"
+    },
+    {
+      "id": "hitl",
+      "type": "security",
+      "label": "Confirm gate",
+      "sublabel": "confirm + ai:*:write + audit",
+      "pos": [
+        730,
+        450
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "cloud",
+      "label": "LLM fallback",
+      "sublabel": "A, then B, then C",
+      "pos": [
+        500,
+        450
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "breaker"
+    },
+    {
+      "id": "evals",
+      "type": "database",
+      "label": "Evals",
+      "sublabel": "Langfuse + CI gate",
+      "pos": [
+        270,
+        450
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "NEW"
+    }
+  ],
+  "boundaries": [],
+  "connections": [
+    {
+      "id": "chat",
+      "from": "users",
+      "to": "api",
+      "label": "chat + JWT",
+      "variant": "emphasis"
+    },
+    {
+      "id": "verify",
+      "from": "auth",
+      "to": "api",
+      "label": "verify",
+      "variant": "security",
+      "fromSide": "right",
+      "toSide": "top"
+    },
+    {
+      "id": "turn",
+      "from": "api",
+      "to": "core",
+      "label": "turn"
+    },
+    {
+      "id": "retrieve",
+      "from": "core",
+      "to": "rag",
+      "label": "retrieve",
+      "variant": "emphasis",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "embed",
+      "from": "rag",
+      "to": "emb",
+      "label": "embed",
+      "variant": "dashed"
+    },
+    {
+      "id": "tools",
+      "from": "core",
+      "to": "mcp",
+      "label": "tool calls"
+    },
+    {
+      "id": "rest",
+      "from": "mcp",
+      "to": "services",
+      "label": "REST + sub"
+    },
+    {
+      "id": "chat-llm",
+      "from": "core",
+      "to": "llm",
+      "label": "chat",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelAt": [
+        575,
+        420
+      ]
+    },
+    {
+      "id": "confirm-tap",
+      "from": "users",
+      "to": "hitl",
+      "label": "user confirms",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          115,
+          570
+        ],
+        [
+          805,
+          570
+        ]
+      ]
+    },
+    {
+      "id": "confirmed",
+      "from": "hitl",
+      "to": "mcp",
+      "label": "confirmed write",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "score",
+      "from": "llm",
+      "to": "evals",
+      "label": "scores",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Read",
+      "items": [
+        "Live prices, holdings and P&L only from MCP tools",
+        "RAG answers rules and research, always with a source"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Write",
+      "items": [
+        "Agent proposes, user confirms in the app",
+        "JWT sub decides the owner, never the model"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Quality",
+      "items": [
+        "Fallback chain survives a provider outage",
+        "Evals block a release that gets worse"
+      ]
+    }
+  ]
+}

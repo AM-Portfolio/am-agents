@@ -33,6 +33,7 @@ ingress:
 
 env:
   APP_ENV: dev
+  AI_WRITE_TOOLS_ENABLED: "true"
   MCP_GATEWAY_BASE_URL: "http://am-mcp-gateway.am-apps-dev.svc.cluster.local:8120"
   # mcp-gateway has no pods in am-apps-dev; use LiteLLM directly (master key from Vault).
   LLM_ROUTING: "direct"
@@ -47,3 +48,4 @@ env:
   DIRECTORY_PROVIDER: "openproject"
   OBSERVE_PROVIDER: "grafana"
   QDRANT_URL: "http://qdrant.am-ai.svc.cluster.local:6333"
+  EMBEDDING_MODEL: "text-embedding-3-small"

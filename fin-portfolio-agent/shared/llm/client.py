@@ -112,6 +112,103 @@ _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 # Status codes that mean "bad request / auth" â€” skip retries, promote immediately
 _PROMOTE_STATUS = {400, 401, 403, 404, 422}
 
+_STRONGER_TASK_TYPES = frozenset({"write_proposal", "multi_tool"})
+
+
+class TierCircuitBreaker:
+    """Per-tier circuit breaker with closed -> open -> half-open states."""
+
+    def __init__(self) -> None:
+        self._failures: dict[str, int] = {}
+        self._open_until: dict[str, float] = {}
+
+    def state(self, label: str, now: float | None = None) -> str:
+        t = time.monotonic() if now is None else now
+        until = self._open_until.get(label, 0.0)
+        if until <= 0.0:
+            return "closed"
+        if t < until:
+            return "open"
+        return "half_open"
+
+    def is_open(self, label: str, now: float | None = None) -> bool:
+        return self.state(label, now=now) == "open"
+
+    def record_success(self, label: str) -> None:
+        self._failures[label] = 0
+        self._open_until.pop(label, None)
+
+    def record_failure(self, label: str, now: float | None = None) -> None:
+        t = time.monotonic() if now is None else now
+        threshold = max(1, settings.LLM_BREAKER_FAILURE_THRESHOLD)
+        cooldown = max(0.0, settings.LLM_BREAKER_COOLDOWN_SECONDS)
+        if self.state(label, now=t) == "half_open":
+            self._failures[label] = threshold
+            self._open_until[label] = t + cooldown
+            return
+        count = self._failures.get(label, 0) + 1
+        self._failures[label] = count
+        if count >= threshold:
+            self._open_until[label] = t + cooldown
+
+    def reset(self) -> None:
+        self._failures.clear()
+        self._open_until.clear()
+
+
+class FailoverMetrics:
+    """Tracks per-tier LLM completions and Tier-A failover ratio."""
+
+    def __init__(self) -> None:
+        self.total_calls: int = 0
+        self.tier_success_counts: dict[str, int] = {}
+        self.failover_counts: dict[str, int] = {}
+        self.tier_a_failovers: int = 0
+
+    def record(self, *, primary_label: str, winning_label: str) -> bool:
+        self.total_calls += 1
+        self.tier_success_counts[winning_label] = (
+            self.tier_success_counts.get(winning_label, 0) + 1
+        )
+        failed_over = winning_label != primary_label
+        if failed_over:
+            key = f"{primary_label}->{winning_label}"
+            self.failover_counts[key] = self.failover_counts.get(key, 0) + 1
+            if primary_label == "A":
+                self.tier_a_failovers += 1
+        return failed_over
+
+    @property
+    def tier_a_failover_ratio(self) -> float:
+        if self.total_calls == 0:
+            return 0.0
+        return self.tier_a_failovers / self.total_calls
+
+    def reset(self) -> None:
+        self.total_calls = 0
+        self.tier_success_counts.clear()
+        self.failover_counts.clear()
+        self.tier_a_failovers = 0
+
+
+tier_breaker = TierCircuitBreaker()
+failover_metrics = FailoverMetrics()
+
+
+def reset_llm_fallback_state() -> None:
+    """Reset in-process breaker and failover counters (used in tests)."""
+    tier_breaker.reset()
+    failover_metrics.reset()
+
+
+def select_fallback_chain(task_type: str | None = None) -> list[TierSpec]:
+    """Order tiers by task complexity; stronger tier leads for writes/multi-tool."""
+    chain = list(_build_fallback_chain())
+    if task_type in _STRONGER_TASK_TYPES and len(chain) > 1:
+        order = {"B": 0, "C": 1, "A": 2}
+        chain.sort(key=lambda t: order.get(t.label, 99))
+    return chain
+
 
 async def _attempt_completion(
     *,
@@ -136,6 +233,111 @@ async def _attempt_completion(
     return resp.json()
 
 
+async def _attempt_stream_completion(
+    *,
+    tier: TierSpec,
+    payload: dict[str, Any],
+    timeout: float,
+    on_token: Any | None = None,
+) -> dict[str, Any]:
+    """Single streaming HTTP attempt against one tier; returns OpenAI-like dict."""
+    url = f"{tier.base_url}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {tier.api_key}",
+        "Content-Type": "application/json",
+    }
+    stream_payload = {
+        **payload,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    parts: list[str] = []
+    usage_raw: dict[str, int] = {}
+    model = tier.model
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        async with client.stream("POST", url, headers=headers, json=stream_payload) as resp:
+            if resp.status_code != 200:
+                body = (await resp.aread()).decode("utf-8", errors="ignore")
+                raise httpx.HTTPStatusError(
+                    f"HTTP {resp.status_code}: {body[:300]}",
+                    request=resp.request,
+                    response=resp,
+                )
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data: "):
+                    continue
+                raw = line[6:].strip()
+                if raw == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if chunk.get("model"):
+                    model = str(chunk["model"])
+                if chunk.get("usage"):
+                    u = chunk["usage"]
+                    usage_raw = {
+                        "prompt_tokens": int(u.get("prompt_tokens") or 0),
+                        "completion_tokens": int(u.get("completion_tokens") or 0),
+                        "total_tokens": int(u.get("total_tokens") or 0),
+                    }
+                delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                token = delta.get("content")
+                if token:
+                    parts.append(token)
+                    if on_token:
+                        await on_token(token)
+    return {
+        "choices": [{"message": {"role": "assistant", "content": "".join(parts)}}],
+        "model": model,
+        "usage": usage_raw,
+    }
+
+
+async def _record_failover_span(
+    *,
+    trace_id: str,
+    primary_label: str,
+    winning_label: str,
+    model: str,
+    tier_errors: list[str],
+) -> None:
+    """Emit failover telemetry to Langfuse and log alert if Tier-A failover ratio breaches threshold."""
+    ratio = failover_metrics.tier_a_failover_ratio
+    if (
+        primary_label == "A"
+        and failover_metrics.total_calls >= 4
+        and ratio > settings.LLM_TIER_A_FAILOVER_ALERT_RATIO
+    ):
+        logger.warning(
+            "ALERT: LLM Tier-A failover ratio %.2f exceeds threshold %.2f (failovers=%d/%d)",
+            ratio,
+            settings.LLM_TIER_A_FAILOVER_ALERT_RATIO,
+            failover_metrics.tier_a_failovers,
+            failover_metrics.total_calls,
+        )
+    if not settings.LANGFUSE_ENABLED:
+        return
+    try:
+        from shared.observability.langfuse_tracer import fin_tracer
+
+        await fin_tracer.record_span(
+            trace_id,
+            "llm.failover",
+            input_data={"primary_tier": primary_label, "errors": tier_errors},
+            output_data={"winning_tier": winning_label, "model": model},
+            metadata={
+                "primary_tier": primary_label,
+                "winning_tier": winning_label,
+                "tier_a_failover_ratio": round(ratio, 4),
+            },
+            level="WARNING",
+        )
+    except Exception as exc:
+        logger.warning("Langfuse failover span failed: %s", exc)
+
+
 async def _call_with_fallback(
     *,
     messages: list[dict[str, str]],
@@ -148,14 +350,16 @@ async def _call_with_fallback(
     backend: str | None = None,
     stream: bool = False,
     on_token: Any | None = None,
+    task_type: str | None = None,
 ) -> Tuple[dict[str, Any], TierSpec]:
     """
     Runs the 3-tier fallback chain:
-      Plan A â†’ Plan B â†’ Plan C
+      Plan A -> Plan B -> Plan C (or B -> C -> A for write_proposal / multi_tool)
 
     Within each tier:
+      - Skips tier if its circuit breaker is open
       - Attempts up to LLM_MAX_RETRIES_PER_TIER times on 429 / 5xx
-      - Uses exponential backoff (LLM_RETRY_BACKOFF_SECONDS Ã— 2^attempt)
+      - Uses exponential backoff (LLM_RETRY_BACKOFF_SECONDS * 2^attempt)
       - Hard per-attempt timeout of LLM_ATTEMPT_TIMEOUT_SECONDS
 
     Raises FallbackLLMError with a traceId when all tiers are exhausted.
@@ -168,26 +372,34 @@ async def _call_with_fallback(
 
     assert_within_budget()
 
-    chain = _build_fallback_chain()
+    chain = select_fallback_chain(task_type=task_type)
     if not chain:
         raise FallbackLLMError(
             trace_id=trace_id,
-            tier_errors=["No LLM tiers configured â€” set LLM_PLAN_A_API_KEY or LITELLM_MASTER_KEY"],
+            tier_errors=["No LLM tiers configured — set LLM_PLAN_A_API_KEY or LITELLM_MASTER_KEY"],
         )
 
+    primary_label = chain[0].label
     tier_errors: list[str] = []
     attempt_timeout = settings.LLM_ATTEMPT_TIMEOUT_SECONDS
     max_retries = settings.LLM_MAX_RETRIES_PER_TIER
     base_backoff = settings.LLM_RETRY_BACKOFF_SECONDS
 
     for tier in chain:
+        if tier_breaker.is_open(tier.label):
+            err = f"Plan {tier.label}: circuit open"
+            logger.warning("Skipping %s (circuit breaker open)", tier.label)
+            tier_errors.append(err)
+            continue
+
+        tier_failed = False
         for attempt in range(max_retries):
             payload: dict[str, Any] = {
                 "model": tier.model,
                 "messages": messages,
                 "temperature": temperature if temperature is not None else settings.LLM_TEMPERATURE,
                 "max_tokens": max_tokens if max_tokens is not None else settings.LLM_MAX_TOKENS,
-                "stream": False,
+                "stream": stream,
                 "metadata": {
                     "request_id": trace_id,
                     "generation_name": generation_name,
@@ -203,13 +415,39 @@ async def _call_with_fallback(
 
             try:
                 logger.debug(
-                    "LLM attempt tier=%s model=%s attempt=%d/%d",
-                    tier.label, tier.model, attempt + 1, max_retries,
+                    "LLM attempt tier=%s model=%s stream=%s attempt=%d/%d",
+                    tier.label, tier.model, stream, attempt + 1, max_retries,
                 )
+                if stream:
+                    coro = _attempt_stream_completion(
+                        tier=tier,
+                        payload=payload,
+                        timeout=attempt_timeout,
+                        on_token=on_token,
+                    )
+                else:
+                    coro = _attempt_completion(
+                        tier=tier,
+                        payload=payload,
+                        timeout=attempt_timeout,
+                    )
                 data = await asyncio.wait_for(
-                    _attempt_completion(tier=tier, payload=payload, timeout=attempt_timeout),
+                    coro,
                     timeout=attempt_timeout + 1.0,  # outer safety net
                 )
+                tier_breaker.record_success(tier.label)
+                failed_over = failover_metrics.record(
+                    primary_label=primary_label,
+                    winning_label=tier.label,
+                )
+                if failed_over:
+                    await _record_failover_span(
+                        trace_id=trace_id,
+                        primary_label=primary_label,
+                        winning_label=tier.label,
+                        model=tier.model,
+                        tier_errors=tier_errors,
+                    )
                 log_agent_event(
                     logger,
                     AgentLogEvent.LLM_SUCCESS,
@@ -241,6 +479,7 @@ async def _call_with_fallback(
                     attempt=attempt + 1,
                 )
                 tier_errors.append(err)
+                tier_failed = True
                 break  # promote immediately on timeout — no retry
 
             except httpx.HTTPStatusError as exc:
@@ -257,15 +496,17 @@ async def _call_with_fallback(
 
                 if status in _PROMOTE_STATUS:
                     tier_errors.append(err)
+                    tier_failed = True
                     break  # no point retrying 401/403 etc.
 
                 if status in _RETRYABLE_STATUS and attempt < max_retries - 1:
                     backoff = base_backoff * (2 ** attempt) + random.uniform(0, 0.5)
-                    logger.info("429/5xx â€” backing off %.1fs before retry", backoff)
+                    logger.info("429/5xx — backing off %.1fs before retry", backoff)
                     await asyncio.sleep(backoff)
                     continue
 
                 tier_errors.append(err)
+                tier_failed = True
                 break
 
             except Exception as exc:  # noqa: BLE001
@@ -279,7 +520,11 @@ async def _call_with_fallback(
                     attempt=attempt + 1,
                 )
                 tier_errors.append(err)
+                tier_failed = True
                 break
+
+        if tier_failed:
+            tier_breaker.record_failure(tier.label)
 
     log_agent_error(
         logger,
@@ -487,7 +732,7 @@ class DirectLiteLLMClient:
         # Resolve Model
         self.model = settings.LLM_PLANNER_MODEL
         if "openrouter.ai" in self.base_url:
-            self.model = "meta-llama/llama-3.3-70b-instruct"
+            self.model = "meta-models/muse-glimmer-30b"
 
     @property
     def available(self) -> bool:
@@ -602,63 +847,33 @@ class DirectLiteLLMClient:
         generation_name: str = "fin-agent",
         temperature: float | None = None,
         on_token: Any | None = None,
+        task_type: str | None = None,
     ) -> LlmCallResult:
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
-        url = f"{self.base_url}/chat/completions"
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature if temperature is not None else settings.LLM_TEMPERATURE,
-            "max_tokens": settings.LLM_MAX_TOKENS,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-            "metadata": self._metadata(request_id=request_id, generation_name=generation_name, backend=backend),
-        }
         started = time.perf_counter()
-        parts: list[str] = []
-        usage_raw: dict[str, int] = {}
-        model = self.model
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            async with client.stream("POST", url, headers=self._headers(), json=payload) as resp:
-                if resp.status_code != 200:
-                    err_text = f"LiteLLM stream status {resp.status_code}"
-                    asyncio.create_task(_emit_langfuse(generation_name, messages, "", self.model, err_text))
-                    raise RuntimeError(f"LiteLLM stream failed [{resp.status_code}]")
-                async for line in resp.aiter_lines():
-                    if not line or not line.startswith("data: "):
-                        continue
-                    raw = line[6:].strip()
-                    if raw == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    if data.get("model"):
-                        model = str(data["model"])
-                    if data.get("usage"):
-                        u = data["usage"]
-                        usage_raw = {
-                            "prompt_tokens": int(u.get("prompt_tokens") or 0),
-                            "completion_tokens": int(u.get("completion_tokens") or 0),
-                            "total_tokens": int(u.get("total_tokens") or 0),
-                        }
-                    delta = (data.get("choices") or [{}])[0].get("delta") or {}
-                    token = delta.get("content")
-                    if token:
-                        parts.append(token)
-                        if on_token:
-                            await on_token(token)
-        content = "".join(parts)
-        asyncio.create_task(_emit_langfuse(generation_name, messages, content, model))
-
+        data, tier = await _call_with_fallback(
+            messages=messages,
+            temperature=temperature,
+            request_id=request_id,
+            generation_name=generation_name,
+            backend=backend,
+            stream=True,
+            on_token=on_token,
+            task_type=task_type,
+        )
+        content = data["choices"][0]["message"].get("content") or ""
+        usage_raw = data.get("usage") or {}
         return LlmCallResult(
             content=content,
-            model=model,
-            usage=usage_raw,
+            model=str(data.get("model") or tier.model),
+            usage={
+                "prompt_tokens": int(usage_raw.get("prompt_tokens") or 0),
+                "completion_tokens": int(usage_raw.get("completion_tokens") or 0),
+                "total_tokens": int(usage_raw.get("total_tokens") or 0),
+            },
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
 
@@ -745,14 +960,29 @@ class GatewayLLMClient:
         from shared.agents.token_budget import assert_within_budget, record_turn_tokens
 
         assert_within_budget()
-        token = await self._get_access_token()
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, headers=self._headers(token), json=payload)
-            if resp.status_code != 200:
-                err_text = resp.text[:500]
-                asyncio.create_task(_emit_langfuse("fin.chat", messages, "", settings.LLM_PLANNER_MODEL, err_text))
-                raise RuntimeError(f"Gateway LLM failed [{resp.status_code}]: {err_text}")
-            data = resp.json()
+        try:
+            token = await self._get_access_token()
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(url, headers=self._headers(token), json=payload)
+                if resp.status_code != 200:
+                    err_text = resp.text[:500]
+                    raise RuntimeError(f"Gateway LLM failed [{resp.status_code}]: {err_text}")
+                data = resp.json()
+        except Exception as exc:
+            logger.warning("GatewayLLMClient.chat failed (%s) — falling back to 3-tier chain", exc)
+            fb_data, _tier = await _call_with_fallback(
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                temperature=temperature,
+                request_id=request_id,
+                generation_name="fin.chat",
+                backend="gateway-fallback",
+            )
+            message = fb_data["choices"][0]["message"]
+            if message.get("tool_calls"):
+                return message
+            return message.get("content") or ""
 
         record_turn_tokens(data.get("usage"))
 
@@ -798,14 +1028,38 @@ class GatewayLLMClient:
             "testId": request_id,
             "source": "fin-agent",
         }
-        token = await self._get_access_token()
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, headers=self._headers(token), json=payload)
-            if resp.status_code != 200:
-                err_text = resp.text[:500]
-                asyncio.create_task(_emit_langfuse(generation_name, messages, "", settings.LLM_PLANNER_MODEL, err_text))
-                raise RuntimeError(f"Gateway LLM failed [{resp.status_code}]: {err_text}")
-            data = resp.json()
+        try:
+            token = await self._get_access_token()
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(url, headers=self._headers(token), json=payload)
+                if resp.status_code != 200:
+                    err_text = resp.text[:500]
+                    raise RuntimeError(f"Gateway LLM failed [{resp.status_code}]: {err_text}")
+                data = resp.json()
+        except Exception as exc:
+            logger.warning(
+                "GatewayLLMClient.chat_with_usage failed (%s) — falling back to 3-tier chain",
+                exc,
+            )
+            fb_data, tier = await _call_with_fallback(
+                messages=messages,
+                temperature=temperature,
+                request_id=request_id,
+                generation_name=generation_name,
+                backend=backend or "gateway-fallback",
+            )
+            fb_content = fb_data["choices"][0]["message"].get("content") or ""
+            fb_usage = fb_data.get("usage") or {}
+            return LlmCallResult(
+                content=fb_content,
+                model=str(fb_data.get("model") or tier.model),
+                usage={
+                    "prompt_tokens": int(fb_usage.get("prompt_tokens") or 0),
+                    "completion_tokens": int(fb_usage.get("completion_tokens") or 0),
+                    "total_tokens": int(fb_usage.get("total_tokens") or 0),
+                },
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
 
         content = data["content"]
         usage = data.get("usage") or {}
