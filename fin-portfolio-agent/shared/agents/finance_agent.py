@@ -117,6 +117,18 @@ SYSTEM_PROMPT = get_system_prompt(
     enable_api_testing=settings.ENABLE_API_TESTING,
 )
 
+# When write tools are off the model has no way to act, so it must say so
+# instead of offering "pending actions" it can never run.
+WRITES_DISABLED_NOTICE = (
+    "\n\nWRITE ACCESS IS OFF: you can only read data right now. You cannot create "
+    "journal entries, place paper or real orders, or change portfolios or baskets. "
+    "If the user asks for any of these, say clearly that writing is not enabled yet, "
+    "give the read-only information you can, and do NOT offer or ask to confirm "
+    "any write action."
+)
+if not settings.AI_WRITE_TOOLS_ENABLED:
+    SYSTEM_PROMPT += WRITES_DISABLED_NOTICE
+
 
 # ─── Turn limits (token / cost guardrails) ─────────────────────────────────────
 
