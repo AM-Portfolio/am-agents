@@ -4,7 +4,7 @@ import json
 from shared.actions import propose as P
 from shared.actions.confirm_store import confirm_store
 from shared.agents import finance_agent as fa
-from shared.context.request_context import trace_id_var, user_id_var
+from shared.context.request_context import auth_token_var, trace_id_var, user_id_var
 from shared.formatters.intent_formatter import resolve_intent
 from shared.schemas.intent import WidgetId
 
@@ -47,6 +47,7 @@ def test_tools_node_never_executes_writes_and_proposes_one(monkeypatch):
     monkeypatch.setattr(fa, "execute_tool", fake_exec)
     confirm_store.clear()
     user_id_var.set("user-1")
+    auth_token_var.set("Bearer x.y.z")
     trace_id_var.set("trace-hitl-1")
     calls = [
         _call("a", "create_journal_entry", {"symbol": "TCS", "title": "t", "notes": "n"}),
@@ -76,3 +77,8 @@ def test_pending_becomes_action_confirm_widget():
     wid, params = resolve_intent(["create_journal_entry"], "u", data)
     assert wid == WidgetId.ACTION_CONFIRM
     assert params["confirmToken"] == "tok" and params["riskTier"] == "T1"
+
+def test_propose_requires_login_token_not_just_body_user():
+    auth_token_var.set("")
+    out = json.loads(P.propose_write("create_journal_entry", {}, user_id="user-1", trace_id="t"))
+    assert out["status"] == "error"

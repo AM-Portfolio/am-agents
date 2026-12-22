@@ -33,7 +33,10 @@ def _summary(name: str, args: dict[str, Any]) -> str:
 
 def propose_write(name: str, args: dict[str, Any], *, user_id: str, trace_id: str) -> str:
     """Store a pending action and return a JSON tool result for the model."""
-    if not user_id or user_id in {"anonymous", "-"}:
+    from shared.context.request_context import auth_token_var
+
+    # A body userId alone is not identity: a real login token must be present.
+    if not user_id or user_id in {"anonymous", "-"} or not (auth_token_var.get() or "").strip():
         return json.dumps(
             {"status": "error", "message": "Sign in is required before the assistant can make changes."}
         )
