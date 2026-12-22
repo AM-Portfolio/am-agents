@@ -25,12 +25,13 @@ from shared.formatters.intent_formatter import resolve_intent, parse_agent_resul
 from shared.formatters.user_response import sanitize_user_response
 from shared.prompts.system import get_system_prompt
 from shared.schemas.intent import AiIntentResponse, WidgetId
+from shared.streaming.heartbeat import HEARTBEAT, SSE_KEEPALIVE, with_heartbeat
 from shared.actions.propose import deferred_write_result, is_write_tool, propose_write
 from shared.context.request_context import user_id_var, trace_id_var, session_id_var
 from shared.core.config import settings
 from shared.streaming.events import (
     token_event, tool_start_event, tool_end_event,
-    widget_event, done_event, error_event, cancelled_event
+    widget_event, done_event, error_event, cancelled_event, status_event
 )
 from shared.agents.llm_tool_coercion import coerce_llm_tool_response, describe_coercion
 from shared.agents.data_question_router import (
@@ -660,11 +661,18 @@ class FinanceAgent:
         widget_id: str | None = None
         stream_error: str | None = None
         try:
-            async for event in _graph.astream_events(
-                initial_state,
-                version="v1",
-                config={"recursion_limit": settings.AI_GRAPH_RECURSION_LIMIT},
+            yield status_event("Thinking…", trace_id).to_sse()
+            async for event in with_heartbeat(
+                _graph.astream_events(
+                    initial_state,
+                    version="v1",
+                    config={"recursion_limit": settings.AI_GRAPH_RECURSION_LIMIT},
+                ),
+                interval=10.0,
             ):
+                if event is HEARTBEAT:
+                    yield SSE_KEEPALIVE
+                    continue
                 kind = event["event"]
                 # Do not stream raw LLM tokens — reasoning/planning must not reach the UI.
                 if kind == "on_tool_start":
