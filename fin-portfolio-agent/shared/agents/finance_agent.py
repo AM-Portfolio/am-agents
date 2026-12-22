@@ -25,6 +25,7 @@ from shared.formatters.intent_formatter import resolve_intent, parse_agent_resul
 from shared.formatters.user_response import sanitize_user_response
 from shared.prompts.system import get_system_prompt
 from shared.schemas.intent import AiIntentResponse, WidgetId
+from shared.actions.propose import deferred_write_result, is_write_tool, propose_write
 from shared.context.request_context import user_id_var, trace_id_var, session_id_var
 from shared.core.config import settings
 from shared.streaming.events import (
@@ -322,6 +323,7 @@ async def tools_node(state: AgentState) -> Dict[str, Any]:
     last_msg = state["messages"][-1]
     tool_calls = last_msg.additional_kwargs.get("tool_calls", [])
     tools_executed = list(state.get("tools_called", []))
+    state_write_seen: list[str] = []
 
     async def run_one(call) -> ToolMessage:
         func = call["function"]
@@ -334,6 +336,19 @@ async def tools_node(state: AgentState) -> Dict[str, Any]:
 
         tools_executed.append(name)
         log_agent_event(logger, AgentLogEvent.TOOL_EXECUTE_START, tool=name, args=args)
+        if is_write_tool(name):
+            # Writes are never run by the loop: propose a HITL action instead.
+            if state_write_seen:
+                result = deferred_write_result(name)
+            else:
+                state_write_seen.append(name)
+                result = propose_write(
+                    name, args, user_id=uid or "", trace_id=trace_id_var.get() or "-"
+                )
+            trace = trace_id_var.get()
+            if trace:
+                TOOL_DATA_CACHE.setdefault(trace, {})[name] = _parse_tool_result(result)
+            return ToolMessage(tool_call_id=call["id"], content=str(result), name=name)
         try:
             # We no longer need run_in_executor because execute_tool is now async
             # and handles both sync/async tools internally.

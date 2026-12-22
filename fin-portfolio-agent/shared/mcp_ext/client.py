@@ -107,8 +107,12 @@ class McpClient:
 
     @property
     def _USER_SCOPED_TOOLS(self) -> frozenset[str]:
-        from shared.mcp_ext.tools import USER_SCOPED_MCP_READ_TOOLS
-        return USER_SCOPED_MCP_READ_TOOLS | self._MUTATE_USER_SCOPED
+        from shared.mcp_ext.tools import USER_SCOPED_MCP_READ_TOOLS, _MUTATE_TOOLS
+
+        # Every write tool must run as the signed-in user, never as the service
+        # identity, so derive the set from the write catalog itself.
+        all_writes = frozenset(n for n, _, _ in _MUTATE_TOOLS)
+        return USER_SCOPED_MCP_READ_TOOLS | self._MUTATE_USER_SCOPED | all_writes
 
     async def call_tool(self, name: str, args: dict[str, Any]) -> str:
         await self._assert_healthy()
