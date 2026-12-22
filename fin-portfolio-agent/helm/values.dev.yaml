@@ -46,6 +46,10 @@ env:
   LLM_MAX_TOKENS: "2500"
   LLM_MAX_RETRIES_PER_TIER: "1"
   KEYCLOAK_TOKEN_URL: "http://auth.munish.org/auth/realms/am-dev-realm/protocol/openid-connect/token"
+  # Confirm endpoint accepts Keycloak RS256 user tokens from this realm without ai:* scopes
+  # (pending action is already bound to the user's sub).
+  CONFIRM_JWT_ALLOWED_ISSUERS: "https://auth.asrax.in/realms/am-dev-realm"
+  CONFIRM_REQUIRE_AI_SCOPES: "false"
   # Real capability writes (OpenProject / Cliq / silence) required for no-fake E2E.
   TOOL_AGENT_ALLOW_WRITES: "true"
   TOOL_AGENT_READ_ONLY_DEFAULT: "false"

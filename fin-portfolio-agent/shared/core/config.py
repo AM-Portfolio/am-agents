@@ -246,6 +246,23 @@ class Config:
     CONFIRM_IDEMPOTENCY_TTL_SECONDS: int = int(
         os.getenv("CONFIRM_IDEMPOTENCY_TTL_SECONDS", "3600")
     )
+    # RS256 (Keycloak) confirm tokens: issuers whose JWKS we trust. Defaults to the
+    # realm derived from KEYCLOAK_TOKEN_URL; empty list => RS256 path fails closed.
+    CONFIRM_JWT_ALLOWED_ISSUERS: list[str] = [
+        i.strip().rstrip("/")
+        for i in os.getenv(
+            "CONFIRM_JWT_ALLOWED_ISSUERS",
+            (os.getenv("KEYCLOAK_TOKEN_URL") or "")
+            .strip()
+            .replace("/protocol/openid-connect/token", ""),
+        ).split(",")
+        if i.strip()
+    ]
+    # When true, RS256 tokens must also carry an ai:* scope/role for the risk tier.
+    CONFIRM_REQUIRE_AI_SCOPES: bool = (
+        os.getenv("CONFIRM_REQUIRE_AI_SCOPES", "true").strip().lower() == "true"
+    )
+    CONFIRM_JWKS_CACHE_SECONDS: int = int(os.getenv("CONFIRM_JWKS_CACHE_SECONDS", "3600"))
 
     # ---------------------------------------------------------------------------
     # Phase 4 — RAG, LiteLLM Embeddings & Qdrant Vector DB

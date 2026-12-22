@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import threading
 import time
 from typing import Any
 
@@ -117,10 +118,6 @@ def verify_confirm_jwt(
     if not token or token.count(".") != 2:
         raise JwtVerificationError(401, "Missing or malformed Bearer token")
 
-    signing_secret = (secret if secret is not None else settings.CONFIRM_JWT_SECRET).strip()
-    if not signing_secret:
-        raise JwtVerificationError(401, "JWT verification secret is not configured")
-
     header_b64, payload_b64, sig_b64 = token.split(".")
     try:
         header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
@@ -132,8 +129,15 @@ def verify_confirm_jwt(
         raise JwtVerificationError(401, "Invalid JWT structure")
 
     alg = str(header.get("alg") or "").upper()
+    if alg == "RS256":
+        # Keycloak access token: verified against the issuer's JWKS (see _verify_rs256).
+        return _verify_rs256(token, header, payload, required_scopes=required_scopes)
     if alg != "HS256":
         raise JwtVerificationError(401, f"Unsupported or insecure JWT alg: {alg or 'missing'}")
+
+    signing_secret = (secret if secret is not None else settings.CONFIRM_JWT_SECRET).strip()
+    if not signing_secret:
+        raise JwtVerificationError(401, "JWT verification secret is not configured")
 
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     expected_sig = _b64url_encode(
@@ -167,3 +171,143 @@ def verify_confirm_jwt(
         )
 
     return {"sub": sub, "scopes": scopes, "claims": payload}
+
+
+# ---------------------------------------------------------------------------
+# RS256 (Keycloak) verification via issuer JWKS
+# ---------------------------------------------------------------------------
+
+_JWKS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_JWKS_LOCK = threading.Lock()
+_RS256_LEEWAY_SECONDS = 30
+
+
+def _fetch_jwks(issuer: str) -> list[dict[str, Any]]:
+    """Fetch the JWKS key list for a Keycloak issuer (realm URL)."""
+    import httpx
+
+    url = issuer.rstrip("/") + "/protocol/openid-connect/certs"
+    resp = httpx.get(url, timeout=5.0)
+    resp.raise_for_status()
+    data = resp.json()
+    keys = data.get("keys") if isinstance(data, dict) else None
+    if not isinstance(keys, list):
+        raise ValueError("JWKS response has no 'keys' list")
+    return [k for k in keys if isinstance(k, dict)]
+
+
+def _get_jwks(issuer: str, *, force: bool = False) -> list[dict[str, Any]]:
+    from shared.core.config import settings
+
+    ttl = max(int(settings.CONFIRM_JWKS_CACHE_SECONDS), 0)
+    now = time.time()
+    with _JWKS_LOCK:
+        cached = _JWKS_CACHE.get(issuer)
+        if cached and not force and now - cached[0] < ttl:
+            return cached[1]
+    try:
+        keys = _fetch_jwks(issuer)
+    except Exception as exc:
+        raise JwtVerificationError(401, f"Unable to fetch JWKS for issuer: {exc}") from exc
+    with _JWKS_LOCK:
+        _JWKS_CACHE[issuer] = (now, keys)
+    return keys
+
+
+def _find_jwk(keys: list[dict[str, Any]], kid: str) -> dict[str, Any] | None:
+    for key in keys:
+        if key.get("kid") == kid and key.get("kty") == "RSA" and key.get("use", "sig") == "sig":
+            return key
+    return None
+
+
+def _token_scopes_and_roles(payload: dict[str, Any]) -> set[str]:
+    names: set[str] = set()
+    raw_scope = payload.get("scope") or ""
+    if isinstance(raw_scope, list):
+        names |= {str(s).strip() for s in raw_scope if str(s).strip()}
+    else:
+        names |= {s for s in str(raw_scope).split() if s}
+    realm = payload.get("realm_access")
+    if isinstance(realm, dict) and isinstance(realm.get("roles"), list):
+        names |= {str(r) for r in realm["roles"]}
+    resources = payload.get("resource_access")
+    if isinstance(resources, dict):
+        for entry in resources.values():
+            if isinstance(entry, dict) and isinstance(entry.get("roles"), list):
+                names |= {str(r) for r in entry["roles"]}
+    return names
+
+
+def _verify_rs256(
+    token: str,
+    header: dict[str, Any],
+    unverified_payload: dict[str, Any],
+    *,
+    required_scopes: tuple[str, ...],
+) -> dict[str, Any]:
+    """Verify a Keycloak RS256 access token against its (allow-listed) issuer JWKS."""
+    from shared.core.config import settings
+
+    try:
+        import jwt as pyjwt
+        from jwt.algorithms import RSAAlgorithm
+    except ImportError as exc:  # pragma: no cover - dependency is pinned
+        raise JwtVerificationError(401, "RS256 verification unavailable (PyJWT missing)") from exc
+
+    allowed = {i.strip().rstrip("/") for i in settings.CONFIRM_JWT_ALLOWED_ISSUERS if i.strip()}
+    if not allowed:
+        raise JwtVerificationError(401, "No trusted JWT issuers configured for RS256")
+
+    issuer = str(unverified_payload.get("iss") or "").strip().rstrip("/")
+    if not issuer or issuer not in allowed:
+        raise JwtVerificationError(401, "JWT issuer is not trusted")
+
+    kid = str(header.get("kid") or "").strip()
+    if not kid:
+        raise JwtVerificationError(401, "JWT missing key id (kid)")
+
+    jwk = _find_jwk(_get_jwks(issuer), kid)
+    if jwk is None:
+        # Key rotation: refetch once on unknown kid.
+        jwk = _find_jwk(_get_jwks(issuer, force=True), kid)
+    if jwk is None:
+        raise JwtVerificationError(401, "JWT signing key not found in issuer JWKS")
+
+    try:
+        public_key = RSAAlgorithm.from_jwk(json.dumps(jwk))
+        claims = pyjwt.decode(
+            token,
+            key=public_key,
+            algorithms=["RS256"],
+            issuer=str(unverified_payload.get("iss")),
+            leeway=_RS256_LEEWAY_SECONDS,
+            options={"require": ["exp", "sub"], "verify_aud": False},
+        )
+    except pyjwt.ExpiredSignatureError as exc:
+        raise JwtVerificationError(401, "JWT has expired") from exc
+    except pyjwt.InvalidSignatureError as exc:
+        raise JwtVerificationError(401, "Invalid JWT signature") from exc
+    except pyjwt.MissingRequiredClaimError as exc:
+        if exc.claim == "sub":
+            raise JwtVerificationError(401, "JWT missing subject (sub)") from exc
+        raise JwtVerificationError(401, f"JWT missing required claim: {exc.claim}") from exc
+    except pyjwt.PyJWTError as exc:
+        raise JwtVerificationError(401, f"Invalid JWT: {exc}") from exc
+    except Exception as exc:
+        raise JwtVerificationError(401, f"JWT verification failed: {exc}") from exc
+
+    sub = str(claims.get("sub") or "").strip()
+    if not sub:
+        raise JwtVerificationError(401, "JWT missing subject (sub)")
+
+    scopes = _token_scopes_and_roles(claims)
+    if settings.CONFIRM_REQUIRE_AI_SCOPES and required_scopes and not (
+        scopes & set(required_scopes)
+    ):
+        raise JwtVerificationError(
+            403,
+            f"Missing required scope: one of {', '.join(required_scopes)}",
+        )
+
+    return {"sub": sub, "scopes": scopes, "claims": claims}

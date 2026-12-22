@@ -5,6 +5,7 @@ langchain-community
 langgraph
 together
 httpx
+PyJWT[crypto]>=2.8
 python-dotenv
 pydantic
 structlog
