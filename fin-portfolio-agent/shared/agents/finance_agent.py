@@ -33,6 +33,7 @@ from shared.streaming.events import (
     token_event, tool_start_event, tool_end_event,
     widget_event, done_event, error_event, cancelled_event, status_event
 )
+from shared.agents.write_intent import ensure_write_tools, drop_live_order_tools
 from shared.agents.llm_tool_coercion import coerce_llm_tool_response, describe_coercion
 from shared.agents.data_question_router import (
     build_forced_tool_call,
@@ -204,6 +205,11 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
 
     if not relevant_tools:
         relevant_tools = TOOL_REGISTRY
+
+    # Offer write tools when the wording clearly asks for a write (retrieval top-k can miss them).
+    last_user = next((str(m.content) for m in reversed(messages) if isinstance(m, HumanMessage)), "")
+    relevant_tools = ensure_write_tools(last_user, relevant_tools, TOOL_REGISTRY)
+    relevant_tools = drop_live_order_tools(last_user, relevant_tools)
 
     # Wave C: static replies and forced tool on first agent pass for data questions.
     if isinstance(messages[-1], HumanMessage):

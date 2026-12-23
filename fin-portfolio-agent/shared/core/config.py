@@ -241,6 +241,10 @@ class Config:
     # Phase 3 — HITL confirm security & shared store
     # ---------------------------------------------------------------------------
     REDIS_URL: str = os.getenv("REDIS_URL", "").strip()
+    # Portfolio API used to find the user's PAPER portfolio (cluster DNS in dev).
+    PORTFOLIO_API_BASE_URL: str = os.getenv(
+        "PORTFOLIO_API_BASE_URL", "http://am-portfolio-dev.am-apps-dev.svc.cluster.local:8080"
+    ).rstrip("/")
     CONFIRM_JWT_SECRET: str = os.getenv("CONFIRM_JWT_SECRET", "").strip()
     CONFIRM_TOKEN_TTL_SECONDS: int = int(os.getenv("CONFIRM_TOKEN_TTL_SECONDS", "300"))
     CONFIRM_IDEMPOTENCY_TTL_SECONDS: int = int(

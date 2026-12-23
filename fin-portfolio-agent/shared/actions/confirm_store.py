@@ -203,6 +203,19 @@ class ConfirmActionStore:
             self._pending[confirm_token] = action
         return action
 
+    def release(self, confirm_token: str) -> None:
+        """Make a consumed token usable again (the action failed, so the user may retry)."""
+        action = self.get(confirm_token)
+        if action is None or not action.used:
+            return
+        action.used = False
+        r = self._get_redis()
+        if r is not None:
+            ttl = max(60, int(action.expires_at - time.time()) + 60)
+            r.setex(f"fin:confirm:{confirm_token}", ttl, json.dumps(asdict(action)))
+        else:
+            self._pending[confirm_token] = action
+
     def get_idempotent_result(self, key: str) -> dict[str, Any] | None:
         if not key:
             return None

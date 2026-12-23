@@ -878,7 +878,7 @@ _MUTATE_TOOLS = [
     ),
     (
         "place_paper_order",
-        "[paper][write][T1] Record a simulated BUY or SELL trade in the user's kind=PAPER portfolio. Requires HITL confirmation. [mutate]",
+        "[paper][write][T1] Record a simulated BUY or SELL trade in the user's kind=PAPER portfolio. Do NOT ask the user for a portfolio id: omit portfolioId and the user's Paper portfolio is found automatically. Use the live quote as price. Requires HITL confirmation. [mutate]",
         {
             "type": "object",
             "properties": {
@@ -888,7 +888,7 @@ _MUTATE_TOOLS = [
                 "quantity": {"type": "integer"},
                 "price": {"type": "number"},
             },
-            "required": ["portfolioId", "symbol", "side", "quantity", "price"],
+            "required": ["symbol", "side", "quantity", "price"],
         },
     ),
     # ── T2 Writes: Portfolio Edit (NEVER delete_portfolio) & Basket Drafts ────

@@ -82,3 +82,50 @@ def test_propose_requires_login_token_not_just_body_user():
     auth_token_var.set("")
     out = json.loads(P.propose_write("create_journal_entry", {}, user_id="user-1", trace_id="t"))
     assert out["status"] == "error"
+
+
+def test_paper_order_resolves_paper_portfolio_automatically(monkeypatch):
+    monkeypatch.setattr(P, "find_paper_portfolio_id", lambda _h: "paper-123")
+    auth_token_var.set("Bearer x.y.z")
+    confirm_store.clear()
+    out = json.loads(
+        P.propose_write(
+            "place_paper_order",
+            {"symbol": "TCS", "side": "BUY", "quantity": 5, "price": 2533.0},
+            user_id="user-1",
+            trace_id="t",
+        )
+    )
+    assert out["status"] == "pending_confirmation"
+    assert out["args"]["portfolioId"] == "paper-123"
+
+
+def test_paper_order_without_paper_portfolio_is_an_error(monkeypatch):
+    monkeypatch.setattr(P, "find_paper_portfolio_id", lambda _h: None)
+    auth_token_var.set("Bearer x.y.z")
+    out = json.loads(
+        P.propose_write(
+            "place_paper_order",
+            {"symbol": "TCS", "side": "BUY", "quantity": 5, "price": 1.0},
+            user_id="user-1",
+            trace_id="t",
+        )
+    )
+    assert out["status"] == "error"
+
+
+def test_find_paper_portfolio_picks_kind_paper(monkeypatch):
+    import httpx
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return [
+                {"portfolioId": "b1", "kind": "BROKER"},
+                {"portfolioId": "p1", "kind": "PAPER"},
+            ]
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: R())
+    assert P.find_paper_portfolio_id("Bearer x") == "p1"

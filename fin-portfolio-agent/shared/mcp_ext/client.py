@@ -147,7 +147,7 @@ class McpClient:
                     await session.initialize()
                     result = await session.call_tool(name, args)
 
-                    if result.is_error:
+                    if getattr(result, "isError", getattr(result, "is_error", False)):
                         err = f'MCP Tool error: {result}'
                         log_agent_error(
                             logger,

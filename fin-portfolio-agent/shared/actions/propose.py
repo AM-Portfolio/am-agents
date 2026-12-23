@@ -31,6 +31,31 @@ def _summary(name: str, args: dict[str, Any]) -> str:
     return f"{name.replace('_', ' ')}: " + ", ".join(bits[:6]) if bits else name.replace("_", " ")
 
 
+def find_paper_portfolio_id(auth_header: str) -> str | None:
+    """User's kind=PAPER portfolio id via the portfolio API, using the user's own token."""
+    import httpx
+
+    from shared.core.config import settings
+
+    if not auth_header:
+        return None
+    try:
+        r = httpx.get(
+            f"{settings.PORTFOLIO_API_BASE_URL}/v1/portfolios/list",
+            headers={"Authorization": auth_header},
+            timeout=10.0,
+        )
+        r.raise_for_status()
+        data = r.json()
+    except Exception:
+        return None
+    items = data if isinstance(data, list) else (data.get("portfolios") or data.get("data") or [])
+    for p in items:
+        if isinstance(p, dict) and str(p.get("kind", "")).upper() == "PAPER":
+            return str(p.get("id") or p.get("portfolioId") or "") or None
+    return None
+
+
 def propose_write(name: str, args: dict[str, Any], *, user_id: str, trace_id: str) -> str:
     """Store a pending action and return a JSON tool result for the model."""
     from shared.context.request_context import auth_token_var
@@ -41,6 +66,13 @@ def propose_write(name: str, args: dict[str, Any], *, user_id: str, trace_id: st
             {"status": "error", "message": "Sign in is required before the assistant can make changes."}
         )
     tier = write_tool_tiers().get(name, "T3")
+    if name == "place_paper_order" and not str(args.get("portfolioId") or "").strip():
+        pid = find_paper_portfolio_id(auth_token_var.get() or "")
+        if not pid:
+            return json.dumps(
+                {"status": "error", "message": "No Paper portfolio was found for this user. Ask them to create one first."}
+            )
+        args = {**args, "portfolioId": pid}
     clean = {k: v for k, v in args.items() if k != "userId"}
     try:
         action = confirm_store.propose(

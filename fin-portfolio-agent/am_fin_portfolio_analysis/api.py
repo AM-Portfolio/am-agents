@@ -60,9 +60,13 @@ app = FastAPI(
     version="1.0.0",
 )
 
+# Local dev: set CORS_ALLOW_ORIGINS=http://localhost:9000 so the browser app can send
+# credentials. Default stays '*' (no credentials) for in-cluster use behind the gateway.
+_cors_origins = [o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -287,6 +291,7 @@ async def confirm_action(payload: dict, request: Request):
     from shared.context.jwt_context import JwtVerificationError, verify_confirm_jwt
     from shared.core.config import settings
     from shared.mcp_ext.client import mcp_client
+    from shared.actions.result_check import tool_failure_message
 
     confirm_token = (payload.get("confirmToken") or "").strip()
     if not confirm_token:
@@ -321,7 +326,8 @@ async def confirm_action(payload: dict, request: Request):
     idempotency_key = (
         request.headers.get("Idempotency-Key") or payload.get("idempotencyKey") or ""
     ).strip()
-    scoped_idem_key = f"{user_id}:{idempotency_key}" if idempotency_key else ""
+    # A repeated Confirm for the same token (double click / client retry) replays the first result.
+    scoped_idem_key = f"{user_id}:{idempotency_key or 'confirm:' + confirm_token}"
     if scoped_idem_key:
         cached = confirm_store.get_idempotent_result(scoped_idem_key)
         if cached is not None:
@@ -384,6 +390,29 @@ async def confirm_action(payload: dict, request: Request):
             risk_tier=action.risk_tier,
             status="SUCCESS",
         )
+        failure = tool_failure_message(parsed_result)
+        if failure:
+            # The tool ran but the backend rejected/failed it: say so, and let the user retry.
+            confirm_store.release(confirm_token)
+            record_action_audit(
+                event="HITL_FAILED",
+                user_id=user_id,
+                trace_id=trace_id,
+                confirm_token=confirm_token,
+                tool_name=action.tool_name,
+                risk_tier=action.risk_tier,
+                status="FAILURE",
+                detail=failure,
+            )
+            return {
+                "status": "failed",
+                "confirmToken": confirm_token,
+                "tool": action.tool_name,
+                "riskTier": action.risk_tier,
+                "traceId": trace_id,
+                "message": failure,
+                "data": parsed_result,
+            }
         response_body = {
             "status": "confirmed",
             "confirmToken": confirm_token,
@@ -399,6 +428,7 @@ async def confirm_action(payload: dict, request: Request):
     except HTTPException:
         raise
     except Exception as exc:
+        confirm_store.release(confirm_token)
         logger.error("Failed to execute confirmed action %s: %s", action.tool_name, exc)
         record_action_audit(
             event="HITL_FAILED",
