@@ -29,6 +29,8 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 
 COPY am_fin_portfolio_analysis/ am_fin_portfolio_analysis/
 COPY shared/ shared/
+# online_eval imports evals.checks at runtime — it must ship in the image.
+COPY evals/ evals/
 
 EXPOSE 8101
 

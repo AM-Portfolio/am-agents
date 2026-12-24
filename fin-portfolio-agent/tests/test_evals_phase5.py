@@ -160,3 +160,12 @@ def test_judge_json_parser_tolerates_fences():
     from shared.observability.online_eval import _parse_judge_json
 
     assert _parse_judge_json('```json\n{"score": 0.7, "reason": "x"}\n```')["score"] == 0.7
+
+
+def test_dockerfile_ships_every_runtime_package():
+    """online_eval imports evals.checks at runtime; the image must copy it (prod crash-loop regression)."""
+    from pathlib import Path
+
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    for package in ("am_fin_portfolio_analysis", "shared", "evals"):
+        assert f"COPY {package}/ {package}/" in dockerfile, package
