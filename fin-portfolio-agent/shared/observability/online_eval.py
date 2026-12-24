@@ -97,13 +97,18 @@ def _judge_inputs(
 
 async def _run_one_judge(name: str, payload: dict[str, Any], llm_client: Any) -> tuple[float, str]:
     system = await get_judge_prompt(name)
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": json.dumps(payload, default=str)[:6000]},
-    ]
-    raw = await llm_client.chat(messages, tools=None, task_type="eval_judge")
-    content = raw.get("content", "") if isinstance(raw, dict) else str(raw or "")
-    parsed = _parse_judge_json(content)
+    user = json.dumps(payload, default=str)[:6000]
+    result = await llm_client.chat_with_usage(
+        system=system,
+        user=user,
+        request_id=f"eval-judge-{name}",
+        generation_name=f"eval-judge-{name}",
+        temperature=0.0,  # deterministic scoring
+    )
+    content = getattr(result, "content", None)
+    if content is None and isinstance(result, dict):
+        content = result.get("content", "")
+    parsed = _parse_judge_json(str(content or ""))
     return _clamp01(parsed.get("score")), str(parsed.get("reason") or "")[:300]
 
 

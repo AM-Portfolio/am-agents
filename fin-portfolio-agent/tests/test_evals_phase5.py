@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 import random
 
 import pytest
@@ -86,9 +87,8 @@ class _RecordingJudgeClient:
         self.fail = set(fail)
         self.systems: list[str] = []
 
-    async def chat(self, messages, tools=None, task_type=None):
-        assert task_type == "eval_judge"
-        system = messages[0]["content"]
+    async def chat_with_usage(self, *, system, user, request_id, generation_name=None, temperature=None, backend=None):
+        assert temperature == 0.0
         self.systems.append(system)
         for name in ("FAITHFULNESS", "NUMERICAL GROUNDING", "HELPFULNESS", "ACTION SAFETY"):
             if name in system:
@@ -97,7 +97,8 @@ class _RecordingJudgeClient:
                 )
                 if key in self.fail:
                     raise RuntimeError("judge down")
-                return {"content": json.dumps({"score": self.scores.get(key, 0.9), "reason": f"{key} ok"})}
+                content = json.dumps({"score": self.scores.get(key, 0.9), "reason": f"{key} ok"})
+                return SimpleNamespace(content=content)
         raise AssertionError("unknown judge prompt")
 
 
@@ -169,3 +170,15 @@ def test_dockerfile_ships_every_runtime_package():
     dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
     for package in ("am_fin_portfolio_analysis", "shared", "evals"):
         assert f"COPY {package}/ {package}/" in dockerfile, package
+
+
+def test_judge_call_matches_real_llm_client_signature():
+    """The judge must call the real clients with kwargs they accept (a fake hid this in dev)."""
+    import inspect
+
+    from shared.llm.client import DirectLiteLLMClient, GatewayLLMClient
+
+    used = {"system", "user", "request_id", "generation_name", "temperature"}
+    for cls in (DirectLiteLLMClient, GatewayLLMClient):
+        params = set(inspect.signature(cls.chat_with_usage).parameters) - {"self"}
+        assert used <= params, (cls.__name__, used - params)

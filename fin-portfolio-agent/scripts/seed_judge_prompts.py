@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import os
 import sys
 from pathlib import Path
 
 import httpx
+
+# Snapshot before importing settings: the agent .env loader overrides os.environ.
+_ENV_CREDS = {k: os.environ.get(k, "").strip() for k in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")}
 
 AGENT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AGENT_ROOT))
@@ -33,7 +37,10 @@ def main() -> int:
             print(f"{PROMPT_PREFIX}{name} weight={weight} labels={labels} ({len(text)} chars)")
         return 0
 
-    host, pk, sk = _load_creds()
+    if all(_ENV_CREDS.values()):
+        host, pk, sk = _ENV_CREDS["LANGFUSE_HOST"].rstrip("/"), _ENV_CREDS["LANGFUSE_PUBLIC_KEY"], _ENV_CREDS["LANGFUSE_SECRET_KEY"]
+    else:
+        host, pk, sk = _load_creds()
     auth = base64.b64encode(f"{pk}:{sk}".encode()).decode()
     for name, (weight, text) in JUDGES.items():
         resp = httpx.post(
