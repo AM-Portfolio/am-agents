@@ -24,7 +24,11 @@ from shared.observability.online_eval import schedule_online_eval
 from shared.tools.registry import TOOL_REGISTRY, execute_tool
 from shared.formatters.intent_formatter import resolve_intent, parse_agent_result
 from shared.formatters.user_response import sanitize_user_response
-from shared.prompts.system import get_system_prompt
+from shared.prompts.managed import (
+    WRITES_DISABLED_NOTICE,
+    current_system_prompt,
+    refresh_system_prompt,
+)
 from shared.schemas.intent import AiIntentResponse, WidgetId
 from shared.streaming.heartbeat import HEARTBEAT, SSE_KEEPALIVE, with_heartbeat
 from shared.actions.propose import deferred_write_result, is_write_tool, propose_write
@@ -116,22 +120,9 @@ class AgentState(TypedDict):
 
 # ─── System Prompt ────────────────────────────────────────────────────────────
 
-SYSTEM_PROMPT = get_system_prompt(
-    enable_portfolio=settings.ENABLE_PORTFOLIO_ANALYSIS,
-    enable_api_testing=settings.ENABLE_API_TESTING,
-)
-
-# When write tools are off the model has no way to act, so it must say so
-# instead of offering "pending actions" it can never run.
-WRITES_DISABLED_NOTICE = (
-    "\n\nWRITE ACCESS IS OFF: you can only read data right now. You cannot create "
-    "journal entries, place paper or real orders, or change portfolios or baskets. "
-    "If the user asks for any of these, say clearly that writing is not enabled yet, "
-    "give the read-only information you can, and do NOT offer or ask to confirm "
-    "any write action."
-)
-if not settings.AI_WRITE_TOOLS_ENABLED:
-    SYSTEM_PROMPT += WRITES_DISABLED_NOTICE
+# Assembled per turn from the Langfuse-managed parts (see shared/prompts/managed.py).
+# SYSTEM_PROMPT is the built-in snapshot at import time, kept for tests/back-compat.
+SYSTEM_PROMPT = current_system_prompt()
 
 
 # ─── Turn limits (token / cost guardrails) ─────────────────────────────────────
@@ -244,7 +235,7 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
             return {"messages": [ai_msg], "tools_called": state.get("tools_called", [])}
 
     # Build message payload
-    payload = [{"role": "system", "content": SYSTEM_PROMPT}]
+    payload = [{"role": "system", "content": current_system_prompt()}]
     for m in messages:
         if isinstance(m, HumanMessage):
             payload.append({"role": "user", "content": m.content})
@@ -509,12 +500,13 @@ class FinanceAgent:
                 tokensUsed=0,
             )
 
+        await refresh_system_prompt()
         await fin_tracer.start_chat_trace(
             trace_id,
             user_id=user_id,
             session_id=session_id,
             user_message=message,
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=current_system_prompt(),
         )
         log_agent_event(logger, AgentLogEvent.CHAT_START, message_preview=message[:200])
 
@@ -644,12 +636,13 @@ class FinanceAgent:
             yield done_event([], trace_id, session_id, tokens_used=0).to_sse()
             return
 
+        await refresh_system_prompt()
         await fin_tracer.start_chat_trace(
             trace_id,
             user_id=user_id,
             session_id=session_id,
             user_message=message,
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=current_system_prompt(),
         )
         log_agent_event(logger, AgentLogEvent.CHAT_START, message_preview=message[:200])
 

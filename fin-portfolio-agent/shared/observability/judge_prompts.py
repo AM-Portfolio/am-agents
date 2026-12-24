@@ -7,14 +7,10 @@ prompt has not been created yet (see scripts/seed_judge_prompts.py).
 """
 from __future__ import annotations
 
-import base64
 import logging
-import time
 from typing import Final
 
-import httpx
-
-from shared.core.config import settings
+from shared.observability.prompt_store import fetch_prompt_text
 
 logger = logging.getLogger(__name__)
 
@@ -61,40 +57,8 @@ JUDGES: Final[dict[str, tuple[float, str]]] = {
 }
 
 PROMPT_PREFIX: Final = "fin-agent/judge-"
-_CACHE_TTL_S: Final = 300.0
-_cache: dict[str, tuple[float, str]] = {}
-
-
-def _auth() -> str | None:
-    pk, sk = settings.LANGFUSE_PUBLIC_KEY, settings.LANGFUSE_SECRET_KEY
-    return base64.b64encode(f"{pk}:{sk}".encode()).decode() if pk and sk else None
 
 
 async def get_judge_prompt(name: str) -> str:
     """Langfuse-managed prompt text for a judge, cached; built-in text on any failure."""
-    fallback = JUDGES[name][1]
-    if not settings.LANGFUSE_ENABLED:
-        return fallback
-    now = time.monotonic()
-    hit = _cache.get(name)
-    if hit and now - hit[0] < _CACHE_TTL_S:
-        return hit[1]
-
-    text = fallback
-    auth, host = _auth(), (settings.LANGFUSE_HOST or "").rstrip("/")
-    if auth and host:
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.get(
-                    f"{host}/api/public/v2/prompts/{PROMPT_PREFIX.replace('/', '%2F')}{name}",
-                    params={"label": settings.LANGFUSE_PROMPT_LABEL or "production"},
-                    headers={"Authorization": f"Basic {auth}"},
-                )
-            if resp.status_code == 200 and isinstance(resp.json().get("prompt"), str):
-                text = resp.json()["prompt"]
-            elif resp.status_code != 404:
-                logger.warning("Judge prompt %s fetch -> %s", name, resp.status_code)
-        except Exception as exc:  # network issues must never break a chat turn
-            logger.warning("Judge prompt %s fetch failed (%s) — using built-in", name, exc)
-    _cache[name] = (now, text)
-    return text
+    return await fetch_prompt_text(f"{PROMPT_PREFIX}{name}", JUDGES[name][1])

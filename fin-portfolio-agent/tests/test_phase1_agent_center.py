@@ -195,7 +195,7 @@ class TestSessionStoreTenancy:
 class TestPromptVersioning:
     def test_prompt_version_and_source_of_truth_rules(self):
         prompt = get_system_prompt(enable_portfolio=True)
-        assert PROMPT_VERSION == "1.6.0"
+        assert PROMPT_VERSION == "2.0.0"
         assert PROMPT_ID == "fin-agent-system-v1"
         assert f"version={PROMPT_VERSION}" in prompt
         assert "SOURCE OF TRUTH" in prompt
