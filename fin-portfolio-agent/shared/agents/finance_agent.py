@@ -20,6 +20,7 @@ from langchain_core.messages import (
 from langgraph.graph import StateGraph, END
 
 from shared.llm.client import llm_client
+from shared.observability.online_eval import schedule_online_eval
 from shared.tools.registry import TOOL_REGISTRY, execute_tool
 from shared.formatters.intent_formatter import resolve_intent, parse_agent_result
 from shared.formatters.user_response import sanitize_user_response
@@ -603,6 +604,13 @@ class FinanceAgent:
             widget_id=str(widget_id),
         )
         await fin_tracer.flush()
+        schedule_online_eval(
+            trace_id=trace_id,
+            prompt=message,
+            answer=answer,
+            tool_data=tool_data,
+            tools_called=tools_called,
+        )
 
         return AiIntentResponse(
             message=answer,
@@ -664,6 +672,7 @@ class FinanceAgent:
         tools_called: list[str] = []
         accumulated_tool_data: dict = {}
         final_answer = ""
+        tool_data: dict | None = None
         widget_id: str | None = None
         stream_error: str | None = None
         try:
@@ -743,5 +752,13 @@ class FinanceAgent:
                 error=stream_error,
             )
             await fin_tracer.flush()
+            if not stream_error:
+                schedule_online_eval(
+                    trace_id=trace_id,
+                    prompt=message,
+                    answer=final_answer,
+                    tool_data=tool_data,
+                    tools_called=tools_called,
+                )
 
 finance_agent = FinanceAgent()

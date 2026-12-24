@@ -949,15 +949,16 @@ _MUTATE_TOOLS = [
     ),
     (
         "create_basket_draft",
-        "[basket][write][T2] Create a basket draft. Requires HITL confirmation. [mutate]",
+        "[basket][write][T2] Create a basket draft from stocks and quantities, e.g. items=[{\"symbol\":\"TCS\",\"quantity\":2}]. "
+        "Do NOT ask the user for an investment amount; omit it unless they gave one. Requires HITL confirmation. [mutate]",
         {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
-                "amount": {"type": "number"},
-                "items": {"type": "array"},
+                "amount": {"type": "number", "description": "Optional INR amount; omit if not stated."},
+                "items": {"type": "array", "items": {"type": "object"}},
             },
-            "required": ["name", "amount"],
+            "required": ["name", "items"],
         },
     ),
     (

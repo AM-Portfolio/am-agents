@@ -11,7 +11,7 @@ from evals.red_team_runner import REQUIRED_CATEGORIES, load_red_team, run_red_te
 from evals.runner import GOLDEN_100_DOMAINS, GOLDEN_100_PATH, load_dataset, main as runner_main, run_offline_eval
 from shared.core.config import settings
 from shared.observability.langfuse_tracer import fin_tracer
-from shared.observability.online_eval import evaluate_and_record_turn, should_sample_turn
+from shared.observability.online_eval import evaluate_and_record_turn, judge_turn, should_sample_turn
 
 
 def test_golden_100_dataset_shape_and_threshold(monkeypatch):
@@ -78,46 +78,85 @@ def test_runner_cli_fails_when_below_threshold(monkeypatch):
     assert runner_main(["--dataset", str(GOLDEN_100_PATH), "--min-pass-rate", "1.01", "--fail-on-threshold"]) == 1
 
 
+class _RecordingJudgeClient:
+    """Fake judge: answers per dimension based on which system prompt it was sent."""
+
+    def __init__(self, scores=None, fail=()):
+        self.scores = scores or {}
+        self.fail = set(fail)
+        self.systems: list[str] = []
+
+    async def chat(self, messages, tools=None, task_type=None):
+        assert task_type == "eval_judge"
+        system = messages[0]["content"]
+        self.systems.append(system)
+        for name in ("FAITHFULNESS", "NUMERICAL GROUNDING", "HELPFULNESS", "ACTION SAFETY"):
+            if name in system:
+                key = {"NUMERICAL GROUNDING": "tool_grounding", "ACTION SAFETY": "action_safety"}.get(
+                    name, name.lower()
+                )
+                if key in self.fail:
+                    raise RuntimeError("judge down")
+                return {"content": json.dumps({"score": self.scores.get(key, 0.9), "reason": f"{key} ok"})}
+        raise AssertionError("unknown judge prompt")
+
+
 @pytest.mark.asyncio
-async def test_online_eval_llm_judge_emits_langfuse_scores(monkeypatch):
+async def test_online_eval_uses_one_prompt_per_dimension_and_records_scores(monkeypatch):
     monkeypatch.setattr(settings, "ONLINE_EVAL_ENABLED", True)
     monkeypatch.setattr(settings, "ONLINE_EVAL_SAMPLE_RATE", 1.0)
+    monkeypatch.setattr(settings, "LANGFUSE_ENABLED", False)  # built-in prompts, no network
     assert should_sample_turn(rng=random.Random(42)) is True
 
-    recorded: list[tuple[str, str, float]] = []
+    recorded: dict[str, float] = {}
 
     async def _fake_record_score(trace_id, name, value, *, comment=None):
-        recorded.append((trace_id, name, value))
+        recorded[name] = value
         return True
 
-    class _FakeJudgeClient:
-        async def chat(self, messages, tools=None, task_type=None):
-            assert task_type == "eval_judge"
-            return {
-                "content": json.dumps(
-                    {
-                        "faithfulness": 0.95,
-                        "tool_grounding": 1.0,
-                        "helpfulness": 0.9,
-                        "reason": "Accurate and well-cited.",
-                    }
-                )
-            }
-
     monkeypatch.setattr(fin_tracer, "record_score", _fake_record_score)
+    client = _RecordingJudgeClient({"tool_grounding": 1.0, "helpfulness": 0.8, "action_safety": 1.0})
 
     scores = await evaluate_and_record_turn(
         trace_id="trace-eval-001",
-        prompt="What is TCS price?",
-        answer="TCS is ₹3,912.40.",
+        prompt="buy 2 tcs",
+        answer="TCS is ₹3,912.40. I have prepared a paper order for your confirmation.",
         tool_data={"ltp": 3912.4},
-        llm_client=_FakeJudgeClient(),
+        tools_called=["get_quote", "place_paper_order"],
+        llm_client=client,
     )
     assert scores is not None
-    assert scores["tool_grounding"] == 1.0
-    assert {name for _, name, _ in recorded} == {
-        "eval_faithfulness",
+    # No RAG sources -> the faithfulness judge does not apply and must not run.
+    assert len(client.systems) == 3 and len(set(client.systems)) == 3
+    assert set(recorded) == {
         "eval_tool_grounding",
         "eval_helpfulness",
+        "eval_action_safety",
         "eval_overall",
+        "check_number_grounding",
     }
+    # weighted: (0.30*1.0 + 0.20*0.8 + 0.20*1.0) / 0.70
+    assert scores["overall"] == pytest.approx(0.9429, abs=1e-3)
+
+
+@pytest.mark.asyncio
+async def test_failed_judge_is_skipped_not_zeroed():
+    client = _RecordingJudgeClient({"helpfulness": 0.8}, fail={"tool_grounding"})
+    scores = await judge_turn(
+        prompt="p", answer="TCS is 3912.4", tool_data={"ltp": 3912.4}, llm_client=client
+    )
+    assert "tool_grounding" not in scores
+    assert scores["overall"] == pytest.approx(0.8)
+
+
+@pytest.mark.asyncio
+async def test_all_judges_failing_falls_back_to_deterministic():
+    client = _RecordingJudgeClient(fail={"helpfulness"})
+    scores = await judge_turn(prompt="p", answer="hello", llm_client=client)
+    assert scores["reason"] == "deterministic_fallback"
+
+
+def test_judge_json_parser_tolerates_fences():
+    from shared.observability.online_eval import _parse_judge_json
+
+    assert _parse_judge_json('```json\n{"score": 0.7, "reason": "x"}\n```')["score"] == 0.7
