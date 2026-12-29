@@ -2,7 +2,7 @@
 shared/mcp/client.py — Authenticated HTTP client for am-mcp-server.
 """
 from __future__ import annotations
-import logging, time, json
+import asyncio, logging, os, random, time, json
 from typing import Any
 import httpx
 from shared.context.request_context import auth_token_var
@@ -24,6 +24,30 @@ class McpUnavailableError(RuntimeError):
 
 class McpAuthRequiredError(RuntimeError):
     """Raised when a user-scoped MCP tool is called without an inbound JWT."""
+
+# The MCP server's SSE transport drops streams when many connect at once (one basket request
+# fans out into 6+ parallel tool calls). Bound the fan-out and retry transient transport errors.
+MCP_MAX_CONCURRENCY = max(1, int(os.getenv("MCP_MAX_CONCURRENCY", "3")))
+MCP_RETRY_ATTEMPTS = max(0, int(os.getenv("MCP_RETRY_ATTEMPTS", "2")))
+_mcp_slots = asyncio.Semaphore(MCP_MAX_CONCURRENCY)
+
+
+class _PreSendError(Exception):
+    """Transport failed before the tool request was sent (safe to retry even for writes)."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """Connection-level failures (dropped SSE stream etc.), not tool/business errors."""
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_is_transient(e) for e in exc.exceptions)
+    return isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError, EOFError, OSError)) or type(
+        exc
+    ).__module__.startswith(("httpx", "httpcore", "anyio")) and not isinstance(exc, httpx.HTTPStatusError)
+
 
 class McpClient:
     def __init__(self) -> None:
@@ -141,21 +165,64 @@ class McpClient:
             jwt_user_id=jwt_user or "-",
         )
 
+        from shared.mcp_ext.tools import _MUTATE_TOOLS
+
+        is_write = name in {n for n, _, _ in _MUTATE_TOOLS} or name in self._MUTATE_USER_SCOPED
+        attempts = 1 + MCP_RETRY_ATTEMPTS
+        try:
+            for attempt in range(1, attempts + 1):
+                try:
+                    async with _mcp_slots:
+                        return await self._call_once(url, headers, name, args)
+                except httpx.HTTPStatusError:
+                    raise
+                except _PreSendError as e:
+                    exc: BaseException = e.cause
+                    retryable = _is_transient(exc)
+                except BaseException as e:  # noqa: BLE001 - re-raised below unless retryable
+                    if isinstance(e, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                        raise
+                    exc = e
+                    # After the request was sent a write may have executed: never auto-retry it.
+                    retryable = _is_transient(exc) and not is_write
+                if not retryable or attempt >= attempts:
+                    raise exc
+                delay = min(2.0, 0.25 * (2 ** (attempt - 1))) + random.uniform(0, 0.15)
+                log_agent_warning(
+                    logger,
+                    AgentLogEvent.MCP_CALL_ERROR,
+                    error=f"transient MCP transport error, retry {attempt}/{attempts - 1} in {delay:.2f}s: {exc}",
+                    tool=name,
+                )
+                await asyncio.sleep(delay)
+        except httpx.HTTPStatusError as e:
+            err = f"MCP '{name}' HTTP {e.response.status_code}: {e.response.text[:200]}"
+            log_agent_error(logger, AgentLogEvent.MCP_CALL_ERROR, error=err, tool=name)
+            return json.dumps({"error": err})
+        except Exception as e:
+            err = f"MCP '{name}' failed: {e}"
+            log_agent_error(
+                logger,
+                AgentLogEvent.MCP_CALL_ERROR,
+                error=e,
+                tool=name,
+                exc_info=True,
+            )
+            return json.dumps({"error": err})
+
+    async def _call_once(self, url: str, headers: dict[str, str], name: str, args: dict[str, Any]) -> str:
+        sent = False
         try:
             async with sse_client(url, headers=headers) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
+                    sent = True
                     result = await session.call_tool(name, args)
 
                     if getattr(result, "isError", getattr(result, "is_error", False)):
-                        err = f'MCP Tool error: {result}'
-                        log_agent_error(
-                            logger,
-                            AgentLogEvent.MCP_CALL_ERROR,
-                            error=err,
-                            tool=name,
-                        )
-                        return f'{{"error": "{err}"}}'
+                        err = f"MCP Tool error: {result}"
+                        log_agent_error(logger, AgentLogEvent.MCP_CALL_ERROR, error=err, tool=name)
+                        return json.dumps({"error": err})
 
                     text_parts = [content.text for content in result.content if hasattr(content, "text")]
                     output = "\n".join(text_parts)
@@ -166,20 +233,10 @@ class McpClient:
                         result_preview=output[:200],
                     )
                     return output
+        except BaseException as e:  # noqa: BLE001
+            if not sent and not isinstance(e, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                raise _PreSendError(e) from e
+            raise
 
-        except httpx.HTTPStatusError as e:
-            err = f"MCP '{name}' HTTP {e.response.status_code}: {e.response.text[:200]}"
-            log_agent_error(logger, AgentLogEvent.MCP_CALL_ERROR, error=err, tool=name)
-            return f'{{"error": "{err}"}}'
-        except Exception as e:
-            err = f"MCP '{name}' failed: {e}"
-            log_agent_error(
-                logger,
-                AgentLogEvent.MCP_CALL_ERROR,
-                error=e,
-                tool=name,
-                exc_info=True,
-            )
-            return f'{{"error": "{err}"}}'
 
 mcp_client = McpClient()
