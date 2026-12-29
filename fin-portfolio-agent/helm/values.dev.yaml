@@ -36,6 +36,12 @@ env:
   MCP_GATEWAY_BASE_URL: "http://am-mcp-gateway.am-apps-dev.svc.cluster.local:8120"
   # mcp-gateway has no pods in am-apps-dev; use LiteLLM directly (master key from Vault).
   LLM_ROUTING: "direct"
+  # Fin-only LiteLLM model alias (dedicated Together account). Only the Fin agent's
+  # restricted LiteLLM key may call it; shared aliases (gpt-4o-mini, mkt-planner) stay off-limits.
+  LLM_MODEL: "fin-llm"
+  LLM_PLAN_A_MODEL: "fin-llm"
+  LLM_PLAN_B_MODEL: "fin-llm"
+  LLM_PLAN_C_MODEL: "fin-llm"
   KEYCLOAK_TOKEN_URL: "http://auth.munish.org/auth/realms/am-dev-realm/protocol/openid-connect/token"
   # Real capability writes (OpenProject / Cliq / silence) required for no-fake E2E.
   TOOL_AGENT_ALLOW_WRITES: "true"
