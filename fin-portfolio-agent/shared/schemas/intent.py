@@ -36,3 +36,4 @@ class AiIntentResponse(BaseModel):
     toolsUsed: List[str] = []
     traceId: str
     tokensUsed: int = 0
+    routedDomain: Optional[str] = None  # domain chosen by the router (None when routing is off/unavailable)

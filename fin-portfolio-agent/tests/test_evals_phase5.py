@@ -128,13 +128,17 @@ async def test_online_eval_uses_one_prompt_per_dimension_and_records_scores(monk
     )
     assert scores is not None
     # No RAG sources -> the faithfulness judge does not apply and must not run.
-    assert len(client.systems) == 3 and len(set(client.systems)) == 3
-    assert set(recorded) == {
+    # 3 dimension judges + the separate semantic-fit judge (its score is only recorded when it parses).
+    assert len(client.systems) == 4 and len(set(client.systems)) == 4
+    assert set(recorded) - {"llm_judge_semantic_fit"} == {
         "eval_tool_grounding",
         "eval_helpfulness",
         "eval_action_safety",
         "eval_overall",
         "check_number_grounding",
+        "code_intent_domain",
+        "code_action_safe",
+        "code_no_user_id_request",
     }
     # weighted: (0.30*1.0 + 0.20*0.8 + 0.20*1.0) / 0.70
     assert scores["overall"] == pytest.approx(0.9429, abs=1e-3)

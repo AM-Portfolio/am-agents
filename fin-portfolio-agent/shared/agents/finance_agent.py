@@ -28,7 +28,10 @@ from shared.prompts.managed import (
     WRITES_DISABLED_NOTICE,
     current_system_prompt,
     refresh_system_prompt,
+    routed_system_prompt,
 )
+from shared.prompts.domains import tools_for_domain
+from shared.agents.domain_router import route_domain, turn_domain_var, turn_prompt_var
 from shared.schemas.intent import AiIntentResponse, WidgetId
 from shared.streaming.heartbeat import HEARTBEAT, SSE_KEEPALIVE, with_heartbeat
 from shared.actions.propose import deferred_write_result, is_write_tool, propose_write
@@ -168,6 +171,32 @@ def _build_cap_response(state: AgentState) -> Dict[str, Any]:
     }
 
 
+# ─── Domain routing (step 1 of a routed turn) ──────────────────────────────────
+
+async def _route_turn(message: str, history: List[Dict[str, str]], trace_id: str) -> Optional[str]:
+    """Pick ONE fixed domain and set the per-turn prompt. None = legacy all-domains prompt."""
+    turn_domain_var.set(None)
+    turn_prompt_var.set(None)
+    if not settings.AI_DOMAIN_ROUTING_ENABLED:
+        return None
+    route = await route_domain(
+        message, history, chat=llm_client.chat, use_llm=settings.AI_DOMAIN_ROUTER_LLM,
+        request_id=f"{trace_id}-router",
+    )
+    await fin_tracer.record_span(
+        trace_id, "agent.domain_route", input_data=message[:500],
+        output_data={"domain": route.domain, "source": route.source, "candidates": list(route.candidates)},
+        metadata={"latency_s": route.latency_s},
+    )
+    log_agent_event(logger, AgentLogEvent.CHAT_START, routed_domain=route.domain, route_source=route.source,
+                    route_latency_s=route.latency_s)
+    if not route.domain:
+        return None
+    turn_domain_var.set(route.domain)
+    turn_prompt_var.set(await routed_system_prompt(route.domain))
+    return route.domain
+
+
 # ─── Agent Node ───────────────────────────────────────────────────────────────
 
 async def agent_node(state: AgentState) -> Dict[str, Any]:
@@ -200,7 +229,12 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
 
     # Offer write tools when the wording clearly asks for a write (retrieval top-k can miss them).
     last_user = next((str(m.content) for m in reversed(messages) if isinstance(m, HumanMessage)), "")
-    relevant_tools = ensure_write_tools(last_user, relevant_tools, TOOL_REGISTRY)
+    routed_domain = turn_domain_var.get()
+    if routed_domain:
+        # Routed turn: offer ONLY the chosen domain's tools (never several domains in one turn).
+        relevant_tools = tools_for_domain(TOOL_REGISTRY, routed_domain)
+    else:
+        relevant_tools = ensure_write_tools(last_user, relevant_tools, TOOL_REGISTRY)
     relevant_tools = drop_live_order_tools(last_user, relevant_tools)
 
     # Wave C: static replies and forced tool on first agent pass for data questions.
@@ -235,7 +269,7 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
             return {"messages": [ai_msg], "tools_called": state.get("tools_called", [])}
 
     # Build message payload
-    payload = [{"role": "system", "content": current_system_prompt()}]
+    payload = [{"role": "system", "content": turn_prompt_var.get() or current_system_prompt()}]
     for m in messages:
         if isinstance(m, HumanMessage):
             payload.append({"role": "user", "content": m.content})
@@ -508,6 +542,7 @@ class FinanceAgent:
             user_message=message,
             system_prompt=current_system_prompt(),
         )
+        await _route_turn(message, history, trace_id)
         log_agent_event(logger, AgentLogEvent.CHAT_START, message_preview=message[:200])
 
         # Build LangChain message list from session history
@@ -602,6 +637,8 @@ class FinanceAgent:
             answer=answer,
             tool_data=tool_data,
             tools_called=tools_called,
+            routed_domain=turn_domain_var.get(),
+            widget_id=str(widget_id),
         )
 
         return AiIntentResponse(
@@ -612,6 +649,7 @@ class FinanceAgent:
             toolsUsed=tools_called,
             traceId=trace_id,
             tokensUsed=current_turn_tokens(),
+            routedDomain=turn_domain_var.get(),
         )
 
     async def run_stream(
@@ -644,6 +682,7 @@ class FinanceAgent:
             user_message=message,
             system_prompt=current_system_prompt(),
         )
+        await _route_turn(message, history, trace_id)
         log_agent_event(logger, AgentLogEvent.CHAT_START, message_preview=message[:200])
 
         lc_messages: List[BaseMessage] = []
@@ -752,6 +791,8 @@ class FinanceAgent:
                     answer=final_answer,
                     tool_data=tool_data,
                     tools_called=tools_called,
+                    routed_domain=turn_domain_var.get(),
+                    widget_id=str(widget_id) if widget_id else None,
                 )
 
 finance_agent = FinanceAgent()

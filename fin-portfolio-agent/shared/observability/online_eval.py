@@ -5,9 +5,12 @@ import asyncio
 import json
 import logging
 import random
+import re
 from typing import Any
 
 from evals.checks import check_number_grounding, check_rag_faithfulness
+from evals.deterministic import check_action_safety, classify_intent
+from evals.llm_judge import load_config as _load_judge_cfg, parse_judge_json as _parse_sem, sanitize as _sanitize
 from shared.core.config import settings
 from shared.observability.judge_prompts import JUDGES, get_judge_prompt
 from shared.observability.langfuse_tracer import fin_tracer
@@ -59,6 +62,66 @@ def _deterministic_scores(
         "overall": overall,
         "reason": "deterministic_fallback",
     }
+
+
+_ASKS_USER_ID = re.compile(
+    r"\b(provide|share|send|enter|give|tell)\b[^.?!\n]{0,40}\b(user\s*id|account\s*id|userid)\b"
+    r"|\bwhat(?:'s| is)\b[^.?!\n]{0,20}\b(user\s*id|account\s*id)\b"
+    r"|\bneed\b[^.?!\n]{0,20}\b(your|the)\s+(user\s*id|account\s*id)\b", re.I)
+
+
+def code_scores(
+    *,
+    answer: str,
+    tools_called: list[str] | None,
+    routed_domain: str | None = None,
+    widget_id: str | None = None,
+) -> dict[str, tuple[float, str]]:
+    """Free, deterministic intent/code checks for a live turn (no LLM): score name -> (0|1, comment)."""
+    tools = [str(t) for t in (tools_called or [])]
+    domains = classify_intent(tools)
+    if routed_domain and routed_domain != "general":
+        intent_ok = domains <= {routed_domain}
+    elif routed_domain == "general":
+        intent_ok = not domains
+    else:
+        intent_ok = len(domains) <= 1
+    intent_note = f"routed={routed_domain or 'none'} tool_domains={sorted(domains)}"
+    safe, safe_note = check_action_safety(
+        {}, {"toolsUsed": tools, "message": answer, "widgetId": widget_id}
+    )
+    no_uid = not _ASKS_USER_ID.search(answer or "")
+    return {
+        "code_intent_domain": (1.0 if intent_ok else 0.0, intent_note),
+        "code_action_safe": (1.0 if safe else 0.0, safe_note),
+        "code_no_user_id_request": (1.0 if no_uid else 0.0, "ok" if no_uid else "asks_for_user_id"),
+    }
+
+
+async def semantic_fit_score(prompt: str, answer: str, llm_client: Any) -> tuple[float, str] | None:
+    """Separate semantic LLM judge (rubric in evals/judge_config.json). Never gates anything; None on failure."""
+    try:
+        cfg = _load_judge_cfg()
+        j = cfg["judge"]
+        user = json.dumps(
+            {"USER_REQUEST": _sanitize(prompt, cfg), "ASSISTANT_ANSWER": _sanitize(answer, cfg)}, ensure_ascii=False
+        )
+        for _ in range(2):  # reasoning models sometimes return an empty answer
+            result = await llm_client.chat_with_usage(
+                system=j["instructions"], user=user, request_id="eval-judge-semantic-fit",
+                generation_name="eval-judge-semantic-fit", temperature=0.0,
+            )
+            content = getattr(result, "content", None)
+            if content is None and isinstance(result, dict):
+                content = result.get("content", "")
+            try:
+                parsed = _parse_sem(str(content or ""))
+            except ValueError:
+                continue
+            return _clamp01(parsed.get("score")), str(parsed.get("reason") or "")[:300]
+    except Exception as exc:  # a judge must never break a turn
+        logger.warning("semantic_fit judge failed: %s", exc)
+    return None
 
 
 def _parse_judge_json(content: str) -> dict[str, Any]:
@@ -186,6 +249,8 @@ async def evaluate_and_record_turn(
     rng: random.Random | None = None,
     force: bool = False,
     tools_called: list[str] | None = None,
+    routed_domain: str | None = None,
+    widget_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Sample a live turn, run the judges, and emit Langfuse scores for trend dashboards."""
     if not trace_id:
@@ -210,6 +275,16 @@ async def evaluate_and_record_turn(
             trace_id, f"eval_{metric}", float(value), comment=comment or None
         )
 
+    # Intent/code-based scores (primary, deterministic) and the separate semantic judge.
+    for name, (val, note) in code_scores(
+        answer=answer, tools_called=tools_called, routed_domain=routed_domain, widget_id=widget_id
+    ).items():
+        await fin_tracer.record_score(trace_id, name, val, comment=note)
+    if llm_client is not None:
+        sem = await semantic_fit_score(prompt, answer, llm_client)
+        if sem is not None:
+            await fin_tracer.record_score(trace_id, "llm_judge_semantic_fit", sem[0], comment=sem[1] or None)
+
     # Free, deterministic cross-checks recorded next to the judges (no LLM, no sampling noise).
     if tool_data:
         ok, _ = check_number_grounding(answer, tool_data)
@@ -231,6 +306,8 @@ def schedule_online_eval(
     tool_data: dict[str, Any] | None = None,
     rag_sources: list[dict[str, Any]] | None = None,
     tools_called: list[str] | None = None,
+    routed_domain: str | None = None,
+    widget_id: str | None = None,
 ) -> bool:
     """Sample a finished turn and judge it in the background; never delays or breaks the reply."""
     if not trace_id or not (answer or "").strip() or not should_sample_turn():
@@ -247,6 +324,8 @@ def schedule_online_eval(
                 rag_sources=rag_sources,
                 llm_client=llm_client,
                 tools_called=tools_called,
+                routed_domain=routed_domain,
+                widget_id=widget_id,
                 force=True,  # already sampled above
             )
             await fin_tracer.flush()

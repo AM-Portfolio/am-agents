@@ -194,6 +194,11 @@ class Config:
     AI_WRITE_TOOLS_ENABLED: bool = os.getenv(
         "AI_WRITE_TOOLS_ENABLED", "false"
     ).lower() in {"1", "true", "yes"}
+    # Two-step prompting: a tool-free router picks ONE fixed domain, then only that domain's prompt + tools run.
+    # Off by default: the legacy single all-domains prompt is used until this is switched on.
+    AI_DOMAIN_ROUTING_ENABLED: bool = os.getenv("AI_DOMAIN_ROUTING_ENABLED", "false").lower() in {"1", "true", "yes"}
+    # Let the router call the LLM when the deterministic rules are unsure (else fall back to the legacy prompt).
+    AI_DOMAIN_ROUTER_LLM: bool = os.getenv("AI_DOMAIN_ROUTER_LLM", "true").lower() in {"1", "true", "yes"}
     # Dig-auth contract packs (api_am_*), filtered by FINANCE_CONTRACT_PREFIXES — off by default.
     FIN_CONTRACT_MCP_TOOLS_ENABLED: bool = os.getenv(
         "FIN_CONTRACT_MCP_TOOLS_ENABLED", "false"

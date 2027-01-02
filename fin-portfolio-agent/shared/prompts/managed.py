@@ -10,6 +10,15 @@ import logging
 
 from shared.core.config import settings
 from shared.observability.prompt_store import fetch_prompt_text
+from shared.prompts.router import (
+    GENERAL,
+    GENERAL_DOMAIN_TEXT,
+    GENERAL_PART,
+    ROUTED_BASE_PART,
+    ROUTED_BASE_TEXT,
+    WRITE_DOMAINS,
+    compose_routed_prompt,
+)
 from shared.prompts.system import (
     BASE_PART,
     BASE_TEXT,
@@ -69,3 +78,33 @@ async def refresh_system_prompt() -> str:
     prompt = compose_system_prompt(base=base, domains=rest, writes=writes)
     _current = prompt if writes_on else prompt + WRITES_DISABLED_NOTICE
     return _current
+
+
+async def routed_system_prompt(domain: str) -> str:
+    """Tool-free base + ONE domain prompt (+ write rules for write domains). Parts come from Langfuse with fallback."""
+    writes_on = settings.AI_WRITE_TOOLS_ENABLED and domain in WRITE_DOMAINS
+    try:
+        base = await fetch_prompt_text(f"{PART_NAME_PREFIX}{ROUTED_BASE_PART}", ROUTED_BASE_TEXT)
+        if domain == GENERAL:
+            dom = await fetch_prompt_text(f"{PART_NAME_PREFIX}{GENERAL_PART}", GENERAL_DOMAIN_TEXT)
+        else:
+            dom = await fetch_prompt_text(f"{PART_NAME_PREFIX}{DOMAIN_PARTS[domain]}", DOMAIN_TEXT[domain])
+        writes = await fetch_prompt_text(f"{PART_NAME_PREFIX}{WRITES_PART}", WRITES_TEXT) if writes_on else None
+    except Exception as exc:  # defensive: never break a turn
+        logger.warning("Routed prompt fetch failed (%s) - using built-in parts", exc)
+        base, dom = ROUTED_BASE_TEXT, (GENERAL_DOMAIN_TEXT if domain == GENERAL else DOMAIN_TEXT[domain])
+        writes = WRITES_TEXT if writes_on else None
+    prompt = compose_routed_prompt(base=base, domain_text=dom, writes=writes)
+    if not settings.AI_WRITE_TOOLS_ENABLED and domain in WRITE_DOMAINS:
+        prompt += WRITES_DISABLED_NOTICE
+    return prompt
+
+
+async def router_template() -> str:
+    """Router prompt template from Langfuse (`fin-agent/router-base`), built-in text on any failure."""
+    from shared.prompts.router import ROUTER_PART, ROUTER_TEXT
+
+    try:
+        return await fetch_prompt_text(f"{PART_NAME_PREFIX}{ROUTER_PART}", ROUTER_TEXT)
+    except Exception:  # never break a turn
+        return ROUTER_TEXT
