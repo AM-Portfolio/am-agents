@@ -1,0 +1,34 @@
+{
+  "version": "1.0.0",
+  "description": "Phase 2b Market tools (Waves M1–M4): 1 eval prompt + 1 bad-symbol/invalid-input case per tool (25 tools).",
+  "tools": [
+    {"wave": "M1", "tool": "get_index_performance", "prompt": "Show 1-month performance of NIFTY 50 index", "bad_symbol": "INVALID$$$SYM"},
+    {"wave": "M1", "tool": "get_available_indices", "prompt": "List all available Indian market indices", "bad_symbol": null},
+    {"wave": "M1", "tool": "get_technical_analysis", "prompt": "Show RSI and MACD technical indicators for RELIANCE", "bad_symbol": "BAD!@#"},
+    {"wave": "M1", "tool": "get_seasonality", "prompt": "What is the historical monthly seasonality of NIFTY 50?", "bad_symbol": "???"},
+    {"wave": "M1", "tool": "get_market_heatmap", "prompt": "Show today's NIFTY 50 market heatmap", "bad_symbol": "BAD$INDEX"},
+    {"wave": "M1", "tool": "get_monthly_performance", "prompt": "Show monthly returns table for TCS", "bad_symbol": "@@TCS"},
+    {"wave": "M1", "tool": "get_ipo_list", "prompt": "List currently open and upcoming Indian IPOs", "bad_symbol": null},
+    {"wave": "M1", "tool": "get_ipo_detail", "prompt": "Give me IPO details and price band for SWIGGY", "bad_symbol": "BAD/IPO"},
+    {"wave": "M1", "tool": "get_ipo_subscription", "prompt": "What is the QIB and retail IPO subscription status for SWIGGY?", "bad_symbol": "BAD/IPO"},
+    {"wave": "M1", "tool": "get_ipo_calendar", "prompt": "Show the upcoming IPO calendar dates", "bad_symbol": null},
+
+    {"wave": "M2", "tool": "get_option_chain", "prompt": "Show NIFTY option chain strikes and IV for this expiry", "bad_symbol": "BAD$OPT"},
+    {"wave": "M2", "tool": "get_oi_data", "prompt": "Show open interest (OI) distribution for BANKNIFTY", "bad_symbol": "BAD$OI"},
+    {"wave": "M2", "tool": "get_oi_change", "prompt": "Show change in open interest buildup for NIFTY", "bad_symbol": "BAD$OI"},
+    {"wave": "M2", "tool": "get_futures_quote", "prompt": "Get the futures quote for NIFTY26DECFUT", "bad_symbol": "BAD$FUT", "route_gap": "No dedicated /futures route in am-market-data; routes via /v1/market-data/quotes"},
+
+    {"wave": "M3", "tool": "get_fii_dii_flows", "prompt": "What are today's FII and DII net buy/sell flows?", "bad_symbol": null},
+    {"wave": "M3", "tool": "get_market_status", "prompt": "Is the NSE market open right now?", "bad_symbol": null},
+    {"wave": "M3", "tool": "get_market_holidays", "prompt": "Show NSE market trading holidays for 2026", "bad_symbol": null},
+    {"wave": "M3", "tool": "get_company_profile", "prompt": "Show company profile and sector for INFY", "bad_symbol": "BAD$SYM"},
+    {"wave": "M3", "tool": "get_financial_ratios", "prompt": "What are the P/E, ROE, and debt ratios of TCS?", "bad_symbol": "BAD$SYM"},
+    {"wave": "M3", "tool": "get_financials", "prompt": "Show income statement and balance sheet financials for HDFCBANK", "bad_symbol": "BAD$SYM"},
+    {"wave": "M3", "tool": "get_shareholding", "prompt": "Show promoter and FII shareholding pattern for RELIANCE", "bad_symbol": "BAD$SYM"},
+    {"wave": "M3", "tool": "get_corporate_actions", "prompt": "Show dividend, split, and bonus corporate actions for ITC", "bad_symbol": "BAD$SYM"},
+    {"wave": "M3", "tool": "get_peers", "prompt": "Compare sector peers for ICICIBANK", "bad_symbol": "BAD$SYM"},
+
+    {"wave": "M4", "tool": "calculate_brokerage", "prompt": "Calculate brokerage and STT charges for buying 100 shares at 1000 and selling at 1050", "bad_symbol": null},
+    {"wave": "M4", "tool": "calculate_margin", "prompt": "Calculate required margin for buying 50 RELIANCE shares at 2500", "bad_symbol": "BAD$SYM"}
+  ]
+}

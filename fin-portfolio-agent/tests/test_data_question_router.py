@@ -94,8 +94,8 @@ def test_search_instruments_routed():
     assert m[1]["query"].lower() == "tata"
 
 
-def test_basket_static_reply():
-    from shared.agents.data_question_router import match_static_reply, BASKET_UNAVAILABLE_REPLY
+def test_basket_static_reply_disabled_after_phase_a():
+    from shared.agents.data_question_router import match_static_reply
 
-    assert match_static_reply("List my investment baskets") == BASKET_UNAVAILABLE_REPLY
+    assert match_static_reply("List my investment baskets") is None
     assert match_static_reply("Show portfolio summary") is None

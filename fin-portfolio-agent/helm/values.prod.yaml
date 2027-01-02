@@ -47,6 +47,8 @@ env:
   KEYCLOAK_TOKEN_URL: "https://auth.asrax.in/realms/am-realm/protocol/openid-connect/token"
   AM_FIN_AGENT_CLIENT_ID: "am-mcp-server"
   AM_MCP_CLIENT_ID: "am-mcp-server"
-  # Internal infra — MongoDB and Redis via cluster DNS
+  # Internal infra — MongoDB, Redis, and Qdrant via cluster DNS
   MONGODB_URI: "mongodb://mongodb.infra-prod.svc.cluster.local:27017/portfolio"
   REDIS_URL: "redis://redis.infra-prod.svc.cluster.local:6379/0"
+  QDRANT_URL: "http://qdrant.am-ai.svc.cluster.local:6333"
+  EMBEDDING_MODEL: "text-embedding-3-small"

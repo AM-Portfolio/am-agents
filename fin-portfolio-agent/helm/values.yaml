@@ -54,6 +54,8 @@ env:
   AI_MAX_TOOL_CALLS_PER_TURN: "6"
   AI_MAX_TOKENS_PER_TURN: "120000"
   AI_HISTORY_MAX_TURNS: "8"
+  QDRANT_URL: "http://qdrant.am-ai.svc.cluster.local:6333"
+  EMBEDDING_MODEL: "text-embedding-3-small"
 
 probes:
   port: 8101

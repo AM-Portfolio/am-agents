@@ -269,6 +269,29 @@ class FinLangfuseTracer:
             }
         )
 
+    async def record_score(
+        self,
+        trace_id: str,
+        name: str,
+        value: float,
+        *,
+        comment: str | None = None,
+    ) -> bool:
+        """Attach a numeric score (e.g. user thumbs) to a trace. Returns True if queued."""
+        if not self.enabled or not trace_id:
+            return False
+        body: dict[str, Any] = {
+            "id": str(uuid.uuid4()),
+            "traceId": trace_id,
+            "name": name,
+            "value": float(value),
+            "dataType": "NUMERIC",
+        }
+        if comment:
+            body["comment"] = _truncate(comment, 500)
+        await self._enqueue({"type": "score-create", "body": body})
+        return True
+
     async def _enqueue(self, event: dict[str, Any]) -> None:
         global _trace_queue
         if _trace_queue is None:

@@ -4,6 +4,7 @@ No second LLM call. Maps which tools actually ran to the correct Flutter widget.
 """
 from typing import Dict, List, Optional, Tuple
 
+from shared.actions.propose import find_pending
 from shared.formatters.tool_payload import normalize_tool_payload
 from shared.schemas.intent import WidgetId
 
@@ -45,6 +46,16 @@ def resolve_intent(
     tool_data: Optional[Dict[str, dict]] = None,
 ) -> Tuple[str, dict]:
     resolved = tool_data or {}
+    pending = find_pending(resolved)
+    if pending:
+        return WidgetId.ACTION_CONFIRM, {
+            "userId": user_id,
+            "confirmToken": pending.get("confirmToken"),
+            "riskTier": pending.get("riskTier", "T3"),
+            "tool": pending.get("tool"),
+            "summary": pending.get("summary"),
+            "args": pending.get("args", {}),
+        }
     for tool_name, widget_id, default_params in _INTENT_PRIORITY:
         if any(tool_name in called for called in tools_called):
             params: dict = {**default_params, "userId": user_id}

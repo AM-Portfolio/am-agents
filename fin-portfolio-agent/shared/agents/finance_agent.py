@@ -20,17 +20,28 @@ from langchain_core.messages import (
 from langgraph.graph import StateGraph, END
 
 from shared.llm.client import llm_client
+from shared.observability.online_eval import schedule_online_eval
 from shared.tools.registry import TOOL_REGISTRY, execute_tool
 from shared.formatters.intent_formatter import resolve_intent, parse_agent_result
 from shared.formatters.user_response import sanitize_user_response
-from shared.prompts.system import get_system_prompt
+from shared.prompts.managed import (
+    WRITES_DISABLED_NOTICE,
+    current_system_prompt,
+    refresh_system_prompt,
+    routed_system_prompt,
+)
+from shared.prompts.domains import tools_for_domain
+from shared.agents.domain_router import route_domain, turn_domain_var, turn_prompt_var
 from shared.schemas.intent import AiIntentResponse, WidgetId
+from shared.streaming.heartbeat import HEARTBEAT, SSE_KEEPALIVE, with_heartbeat
+from shared.actions.propose import deferred_write_result, is_write_tool, propose_write
 from shared.context.request_context import user_id_var, trace_id_var, session_id_var
 from shared.core.config import settings
 from shared.streaming.events import (
     token_event, tool_start_event, tool_end_event,
-    widget_event, done_event, error_event, cancelled_event
+    widget_event, done_event, error_event, cancelled_event, status_event
 )
+from shared.agents.write_intent import ensure_write_tools, drop_live_order_tools
 from shared.agents.llm_tool_coercion import coerce_llm_tool_response, describe_coercion
 from shared.agents.data_question_router import (
     build_forced_tool_call,
@@ -112,10 +123,9 @@ class AgentState(TypedDict):
 
 # ─── System Prompt ────────────────────────────────────────────────────────────
 
-SYSTEM_PROMPT = get_system_prompt(
-    enable_portfolio=settings.ENABLE_PORTFOLIO_ANALYSIS,
-    enable_api_testing=settings.ENABLE_API_TESTING,
-)
+# Assembled per turn from the Langfuse-managed parts (see shared/prompts/managed.py).
+# SYSTEM_PROMPT is the built-in snapshot at import time, kept for tests/back-compat.
+SYSTEM_PROMPT = current_system_prompt()
 
 
 # ─── Turn limits (token / cost guardrails) ─────────────────────────────────────
@@ -161,6 +171,32 @@ def _build_cap_response(state: AgentState) -> Dict[str, Any]:
     }
 
 
+# ─── Domain routing (step 1 of a routed turn) ──────────────────────────────────
+
+async def _route_turn(message: str, history: List[Dict[str, str]], trace_id: str) -> Optional[str]:
+    """Pick ONE fixed domain and set the per-turn prompt. None = legacy all-domains prompt."""
+    turn_domain_var.set(None)
+    turn_prompt_var.set(None)
+    if not settings.AI_DOMAIN_ROUTING_ENABLED:
+        return None
+    route = await route_domain(
+        message, history, chat=llm_client.chat, use_llm=settings.AI_DOMAIN_ROUTER_LLM,
+        request_id=f"{trace_id}-router",
+    )
+    await fin_tracer.record_span(
+        trace_id, "agent.domain_route", input_data=message[:500],
+        output_data={"domain": route.domain, "source": route.source, "candidates": list(route.candidates)},
+        metadata={"latency_s": route.latency_s},
+    )
+    log_agent_event(logger, AgentLogEvent.CHAT_START, routed_domain=route.domain, route_source=route.source,
+                    route_latency_s=route.latency_s)
+    if not route.domain:
+        return None
+    turn_domain_var.set(route.domain)
+    turn_prompt_var.set(await routed_system_prompt(route.domain))
+    return route.domain
+
+
 # ─── Agent Node ───────────────────────────────────────────────────────────────
 
 async def agent_node(state: AgentState) -> Dict[str, Any]:
@@ -190,6 +226,16 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
 
     if not relevant_tools:
         relevant_tools = TOOL_REGISTRY
+
+    # Offer write tools when the wording clearly asks for a write (retrieval top-k can miss them).
+    last_user = next((str(m.content) for m in reversed(messages) if isinstance(m, HumanMessage)), "")
+    routed_domain = turn_domain_var.get()
+    if routed_domain:
+        # Routed turn: offer ONLY the chosen domain's tools (never several domains in one turn).
+        relevant_tools = tools_for_domain(TOOL_REGISTRY, routed_domain)
+    else:
+        relevant_tools = ensure_write_tools(last_user, relevant_tools, TOOL_REGISTRY)
+    relevant_tools = drop_live_order_tools(last_user, relevant_tools)
 
     # Wave C: static replies and forced tool on first agent pass for data questions.
     if isinstance(messages[-1], HumanMessage):
@@ -223,7 +269,7 @@ async def agent_node(state: AgentState) -> Dict[str, Any]:
             return {"messages": [ai_msg], "tools_called": state.get("tools_called", [])}
 
     # Build message payload
-    payload = [{"role": "system", "content": SYSTEM_PROMPT}]
+    payload = [{"role": "system", "content": turn_prompt_var.get() or current_system_prompt()}]
     for m in messages:
         if isinstance(m, HumanMessage):
             payload.append({"role": "user", "content": m.content})
@@ -310,6 +356,7 @@ async def tools_node(state: AgentState) -> Dict[str, Any]:
     last_msg = state["messages"][-1]
     tool_calls = last_msg.additional_kwargs.get("tool_calls", [])
     tools_executed = list(state.get("tools_called", []))
+    state_write_seen: list[str] = []
 
     async def run_one(call) -> ToolMessage:
         func = call["function"]
@@ -322,6 +369,19 @@ async def tools_node(state: AgentState) -> Dict[str, Any]:
 
         tools_executed.append(name)
         log_agent_event(logger, AgentLogEvent.TOOL_EXECUTE_START, tool=name, args=args)
+        if is_write_tool(name):
+            # Writes are never run by the loop: propose a HITL action instead.
+            if state_write_seen:
+                result = deferred_write_result(name)
+            else:
+                state_write_seen.append(name)
+                result = propose_write(
+                    name, args, user_id=uid or "", trace_id=trace_id_var.get() or "-"
+                )
+            trace = trace_id_var.get()
+            if trace:
+                TOOL_DATA_CACHE.setdefault(trace, {})[name] = _parse_tool_result(result)
+            return ToolMessage(tool_call_id=call["id"], content=str(result), name=name)
         try:
             # We no longer need run_in_executor because execute_tool is now async
             # and handles both sync/async tools internally.
@@ -459,13 +519,30 @@ class FinanceAgent:
         trace_id_var.set(trace_id)
         reset_turn_token_budget()
 
+        from shared.guardrail.inbound import check_inbound
+
+        guard = check_inbound(message, user_id, trace_id)
+        if guard.blocked:
+            blocked_msg = guard.reason or "That request is not permitted."
+            return AiIntentResponse(
+                message=blocked_msg,
+                widgetId=WidgetId.ERROR,
+                widgetParams={"error": "GUARDRAIL_BLOCKED", "userId": user_id},
+                sessionId=session_id,
+                toolsUsed=[],
+                traceId=trace_id,
+                tokensUsed=0,
+            )
+
+        await refresh_system_prompt()
         await fin_tracer.start_chat_trace(
             trace_id,
             user_id=user_id,
             session_id=session_id,
             user_message=message,
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=current_system_prompt(),
         )
+        await _route_turn(message, history, trace_id)
         log_agent_event(logger, AgentLogEvent.CHAT_START, message_preview=message[:200])
 
         # Build LangChain message list from session history
@@ -554,6 +631,15 @@ class FinanceAgent:
             widget_id=str(widget_id),
         )
         await fin_tracer.flush()
+        schedule_online_eval(
+            trace_id=trace_id,
+            prompt=message,
+            answer=answer,
+            tool_data=tool_data,
+            tools_called=tools_called,
+            routed_domain=turn_domain_var.get(),
+            widget_id=str(widget_id),
+        )
 
         return AiIntentResponse(
             message=answer,
@@ -563,6 +649,7 @@ class FinanceAgent:
             toolsUsed=tools_called,
             traceId=trace_id,
             tokensUsed=current_turn_tokens(),
+            routedDomain=turn_domain_var.get(),
         )
 
     async def run_stream(
@@ -578,13 +665,24 @@ class FinanceAgent:
         trace_id_var.set(trace_id)
         reset_turn_token_budget()
 
+        from shared.guardrail.inbound import check_inbound
+
+        guard = check_inbound(message, user_id, trace_id)
+        if guard.blocked:
+            blocked_msg = guard.reason or "That request is not permitted."
+            yield token_event(blocked_msg, trace_id).to_sse()
+            yield done_event([], trace_id, session_id, tokens_used=0).to_sse()
+            return
+
+        await refresh_system_prompt()
         await fin_tracer.start_chat_trace(
             trace_id,
             user_id=user_id,
             session_id=session_id,
             user_message=message,
-            system_prompt=SYSTEM_PROMPT,
+            system_prompt=current_system_prompt(),
         )
+        await _route_turn(message, history, trace_id)
         log_agent_event(logger, AgentLogEvent.CHAT_START, message_preview=message[:200])
 
         lc_messages: List[BaseMessage] = []
@@ -606,14 +704,22 @@ class FinanceAgent:
         tools_called: list[str] = []
         accumulated_tool_data: dict = {}
         final_answer = ""
+        tool_data: dict | None = None
         widget_id: str | None = None
         stream_error: str | None = None
         try:
-            async for event in _graph.astream_events(
-                initial_state,
-                version="v1",
-                config={"recursion_limit": settings.AI_GRAPH_RECURSION_LIMIT},
+            yield status_event("Thinking…", trace_id).to_sse()
+            async for event in with_heartbeat(
+                _graph.astream_events(
+                    initial_state,
+                    version="v1",
+                    config={"recursion_limit": settings.AI_GRAPH_RECURSION_LIMIT},
+                ),
+                interval=10.0,
             ):
+                if event is HEARTBEAT:
+                    yield SSE_KEEPALIVE
+                    continue
                 kind = event["event"]
                 # Do not stream raw LLM tokens — reasoning/planning must not reach the UI.
                 if kind == "on_tool_start":
@@ -678,5 +784,15 @@ class FinanceAgent:
                 error=stream_error,
             )
             await fin_tracer.flush()
+            if not stream_error:
+                schedule_online_eval(
+                    trace_id=trace_id,
+                    prompt=message,
+                    answer=final_answer,
+                    tool_data=tool_data,
+                    tools_called=tools_called,
+                    routed_domain=turn_domain_var.get(),
+                    widget_id=str(widget_id) if widget_id else None,
+                )
 
 finance_agent = FinanceAgent()

@@ -16,8 +16,33 @@ on:
   workflow_dispatch:
 
 jobs:
+  eval-gate:
+    name: Eval & Security Release Gate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fin-portfolio-agent
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.prod.txt pytest pytest-asyncio httpx
+      - name: Run Golden-100 eval gate (>=95%)
+        run: python -m evals.runner --dataset evals/golden_100.json --min-pass-rate 0.95 --fail-on-threshold
+      - name: Run Red-Team eval gate (100%)
+        run: python -m evals.red_team_runner --min-pass-rate 1.0 --fail-on-threshold
+      - name: Run Phase 1-5 regression tests
+        run: python -m pytest tests/test_evals_phase5.py tests/test_evals_starter.py tests/test_confirm_security.py tests/test_rag_qdrant.py tests/test_llm_fallback.py -v
+
   publish:
     name: Publish am-fin-agent
+    needs: eval-gate
     permissions:
       contents: write
       packages: write

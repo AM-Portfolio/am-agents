@@ -46,8 +46,10 @@ def _silence_langfuse(monkeypatch):
     )
     from shared.agents.token_budget import reset_turn_token_budget
     from shared.core.config import settings
+    from shared.llm.client import reset_llm_fallback_state
 
     reset_turn_token_budget()
+    reset_llm_fallback_state()
     settings.AI_MAX_TOKENS_PER_TURN = 0  # disable per-turn cap in LLM unit tests
 
 
@@ -250,3 +252,148 @@ async def test_direct_client_chat_returns_error_dict(monkeypatch):
     assert result["error"] is True
     assert result["traceId"] == "test-err-dict"
     assert "message" in result
+
+
+# ---------------------------------------------------------------------------
+# Phase 1.1: chat_stream_with_usage routes through _call_with_fallback
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_stream_falls_back_from_a_to_b(three_tier_chain, monkeypatch):
+    tokens_seen: list[str] = []
+
+    async def _on_token(tok: str) -> None:
+        tokens_seen.append(tok)
+
+    async def _flaky_stream(**kw):
+        if kw["tier"].label == "A":
+            raise _make_http_error(503, "stream down")
+        if kw.get("on_token"):
+            await kw["on_token"]("hello ")
+            await kw["on_token"]("stream")
+        return _make_ok_response(model="model-b", content="hello stream")
+
+    monkeypatch.setattr("shared.llm.client.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("shared.llm.client._attempt_stream_completion", _flaky_stream)
+
+    from shared.llm.client import DirectLiteLLMClient
+    client = DirectLiteLLMClient()
+    res = await client.chat_stream_with_usage(
+        system="sys",
+        user="hi",
+        request_id="test-stream-fb",
+        on_token=_on_token,
+    )
+    assert res.model == "model-b"
+    assert res.content == "hello stream"
+    assert tokens_seen == ["hello ", "stream"]
+
+
+# ---------------------------------------------------------------------------
+# Phase 1.2: GatewayLLMClient falls back to 3-tier chain on gateway error
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_gateway_client_falls_back_to_chain(three_tier_chain, monkeypatch):
+    async def _ok_a(**kw):
+        return _make_ok_response(model="model-a", content="gateway fallback ok")
+
+    class _FailAsyncClient:
+        def __init__(self, *a, **kw):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def post(self, *a, **kw):
+            req = httpx.Request("POST", "http://gateway/api/v1/agent/llm/completions")
+            return httpx.Response(503, text="gateway down", request=req)
+
+    monkeypatch.setattr("shared.llm.client.httpx.AsyncClient", _FailAsyncClient)
+    monkeypatch.setattr("shared.llm.client._attempt_completion", _ok_a)
+
+    from shared.llm.client import GatewayLLMClient
+    gw = GatewayLLMClient()
+    monkeypatch.setattr(gw, "_get_access_token", AsyncMock(return_value=None))
+
+    chat_res = await gw.chat([{"role": "user", "content": "hi"}], request_id="gw-1")
+    assert chat_res == "gateway fallback ok"
+
+    usage_res = await gw.chat_with_usage(
+        system="sys", user="hi", request_id="gw-2"
+    )
+    assert usage_res.content == "gateway fallback ok"
+    assert usage_res.model == "model-a"
+
+
+# ---------------------------------------------------------------------------
+# Phase 1.3: Per-tier circuit breaker (open -> skip, half-open -> recover)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_open_and_half_open(three_tier_chain, monkeypatch):
+    from shared.core.config import settings
+    from shared.llm.client import _call_with_fallback, tier_breaker
+
+    monkeypatch.setattr(settings, "LLM_BREAKER_FAILURE_THRESHOLD", 2)
+    monkeypatch.setattr(settings, "LLM_BREAKER_COOLDOWN_SECONDS", 60.0)
+    monkeypatch.setattr("shared.llm.client.asyncio.sleep", AsyncMock())
+
+    calls: list[str] = []
+
+    async def _fail_a(**kw):
+        calls.append(kw["tier"].label)
+        if kw["tier"].label == "A":
+            raise _make_http_error(401, "bad key")
+        return _make_ok_response(model="model-b", content="from B")
+
+    monkeypatch.setattr("shared.llm.client._attempt_completion", _fail_a)
+
+    # 2 consecutive failures open Plan A's breaker
+    await _call_with_fallback(messages=[{"role": "user", "content": "1"}], request_id="cb-1")
+    await _call_with_fallback(messages=[{"role": "user", "content": "2"}], request_id="cb-2")
+    assert tier_breaker.state("A") == "open"
+
+    # 3rd call skips Plan A completely
+    calls.clear()
+    await _call_with_fallback(messages=[{"role": "user", "content": "3"}], request_id="cb-3")
+    assert "A" not in calls
+    assert calls == ["B"]
+
+    # Simulate cooldown elapsed -> half-open probe succeeds -> breaker closes
+    tier_breaker._open_until["A"] = 0.0001
+    assert tier_breaker.state("A") == "half_open"
+
+    async def _ok_a(**kw):
+        return _make_ok_response(model="model-a", content="recovered")
+
+    monkeypatch.setattr("shared.llm.client._attempt_completion", _ok_a)
+    data, tier = await _call_with_fallback(
+        messages=[{"role": "user", "content": "4"}], request_id="cb-4"
+    )
+    assert tier.label == "A"
+    assert tier_breaker.state("A") == "closed"
+
+
+# ---------------------------------------------------------------------------
+# Phase 1.4 & 1.5: Task-based tier selection + failover metrics
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_task_routing_and_failover_metrics(three_tier_chain, monkeypatch):
+    from shared.llm.client import _call_with_fallback, failover_metrics
+
+    async def _ok_any(**kw):
+        return _make_ok_response(model=kw["tier"].model, content="ok")
+
+    monkeypatch.setattr("shared.llm.client._attempt_completion", _ok_any)
+
+    _data, tier = await _call_with_fallback(
+        messages=[{"role": "user", "content": "buy 1 RELIANCE"}],
+        request_id="task-write",
+        task_type="write_proposal",
+    )
+    assert tier.label == "B"
+    assert failover_metrics.tier_success_counts["B"] == 1
+    assert failover_metrics.tier_a_failovers == 0
+

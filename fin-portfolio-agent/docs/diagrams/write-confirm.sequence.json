@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Write With Confirm",
+    "viewBox": [
+      1080,
+      560
+    ],
+    "column_fit": "spread",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "User",
+      "sublabel": "in the app"
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Fin API",
+      "sublabel": "FastAPI"
+    },
+    {
+      "id": "core",
+      "type": "backend",
+      "label": "Agent core",
+      "sublabel": "LangGraph"
+    },
+    {
+      "id": "gate",
+      "type": "security",
+      "label": "Confirm gate",
+      "sublabel": "scope + audit"
+    },
+    {
+      "id": "mcp",
+      "type": "backend",
+      "label": "MCP server",
+      "sublabel": "write tools"
+    },
+    {
+      "id": "svc",
+      "type": "database",
+      "label": "AM service",
+      "sublabel": "journal / basket"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 250,
+      "label": "Propose"
+    },
+    {
+      "from": 260,
+      "to": 390,
+      "label": "Confirm"
+    },
+    {
+      "from": 400,
+      "to": 490,
+      "label": "Execute"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "user",
+      "to": "api",
+      "y": 160,
+      "label": "make a journal entry",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "api",
+      "to": "core",
+      "y": 185,
+      "label": "turn + JWT",
+      "variant": "default"
+    },
+    {
+      "id": "m3",
+      "from": "core",
+      "to": "gate",
+      "y": 212,
+      "label": "propose, no execute",
+      "variant": "security"
+    },
+    {
+      "id": "m4",
+      "from": "gate",
+      "to": "user",
+      "y": 240,
+      "label": "confirm card",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "user",
+      "to": "gate",
+      "y": 285,
+      "label": "tap confirm (scope + audit)",
+      "variant": "security"
+    },
+    {
+      "id": "m7",
+      "from": "gate",
+      "to": "mcp",
+      "y": 355,
+      "label": "write tool call",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m8",
+      "from": "mcp",
+      "to": "svc",
+      "y": 420,
+      "label": "REST, owner = JWT sub",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m9",
+      "from": "svc",
+      "to": "mcp",
+      "y": 448,
+      "label": "created",
+      "variant": "return"
+    },
+    {
+      "id": "m10",
+      "from": "mcp",
+      "to": "user",
+      "y": 476,
+      "label": "result + audit row",
+      "variant": "return"
+    }
+  ],
+  "activations": [],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Safety",
+      "items": [
+        "Agent proposes only",
+        "JWT sub owns every write"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Audit",
+      "items": [
+        "Proposed, confirmed, executed, failed"
+      ]
+    }
+  ]
+}

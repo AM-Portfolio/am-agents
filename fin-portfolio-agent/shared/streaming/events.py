@@ -8,7 +8,7 @@ from typing import Any
 
 @dataclass
 class StreamEvent:
-    type: str   # token | tool_start | tool_end | widget | done | error | cancelled
+    type: str   # status | token | tool_start | tool_end | widget | done | error | cancelled
     content: str | None = None
     tool: str | None = None
     widget_id: str | None = None
@@ -29,6 +29,9 @@ class StreamEvent:
 
 
 # --- Helper constructors -------------------------------------------------------
+
+def status_event(message: str, trace_id: str | None = None) -> StreamEvent:
+    return StreamEvent(type="status", content=message, trace_id=trace_id)
 
 def token_event(content: str, trace_id: str | None = None) -> StreamEvent:
     return StreamEvent(type="token", content=content, trace_id=trace_id)

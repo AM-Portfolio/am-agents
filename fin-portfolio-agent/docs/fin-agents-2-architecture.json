@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Fin Agents 2.0 — Read/Write, RAG & Evals Architecture",
+    "output": "fin-agents-2-architecture.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "views": [
+      {
+        "id": "read-plane",
+        "label": "Read Plane (27)",
+        "focus": ["auth", "client", "fin_agent", "mcp_read", "am_core"],
+        "note": "JWT-bound reads across Portfolio, Market, Trade, Analysis, and 5 new Basket tools."
+      },
+      {
+        "id": "write-hitl",
+        "label": "Write + HITL (7)",
+        "focus": ["client", "fin_agent", "hitl_gate", "mcp_write", "am_core"],
+        "note": "Propose-only agent flow; user confirmation via Redis-idempotent HITL gate executes MCP writes."
+      },
+      {
+        "id": "rag-vector",
+        "label": "RAG & Vector DB",
+        "focus": ["rag_ingest", "qdrant", "fin_agent", "litellm"],
+        "note": "LiteLLM embeddings + Qdrant hybrid retrieval for KB, research, and JWT-isolated user memory."
+      },
+      {
+        "id": "fallback-evals",
+        "label": "Fallbacks & Evals",
+        "focus": ["fin_agent", "litellm", "llm_tiers", "evals"],
+        "note": "3-tier fallback chain (Plan A -> B -> C) paired with Langfuse tracing, CI evals, and online scoring."
+      }
+    ]
+  },
+  "components": [
+    { "id": "auth", "type": "security", "label": "Keycloak Auth", "sublabel": "JWT sub + scopes", "pos": [40, 70], "size": [170, 66], "tag": "ai:trade:write" },
+    { "id": "evals", "type": "cloud", "label": "Langfuse & Evals", "sublabel": "Traces + CI Gates", "pos": [340, 70], "size": [180, 66], "tag": "Add: Evals" },
+    { "id": "litellm", "type": "cloud", "label": "LiteLLM Router", "sublabel": "Fallback + Embed API", "pos": [650, 70], "size": [180, 66], "tag": "Harden" },
+    { "id": "llm_tiers", "type": "external", "label": "3-Tier LLMs", "sublabel": "Llama -> Gemini -> DS", "pos": [960, 70], "size": [180, 66], "tag": "Live" },
+
+    { "id": "client", "type": "frontend", "label": "AM App UI", "sublabel": "Chat SSE + Confirm", "pos": [40, 260], "size": [170, 66] },
+    { "id": "fin_agent", "type": "backend", "label": "Fin Agent Core", "sublabel": "FastAPI + LangGraph", "pos": [340, 260], "size": [180, 66], "tag": "Port :8101" },
+    { "id": "mcp_read", "type": "backend", "label": "AM MCP Read", "sublabel": "27 Read Tools", "pos": [650, 260], "size": [180, 66], "tag": "22 + 5 Basket" },
+    { "id": "am_core", "type": "backend", "label": "AM Core APIs", "sublabel": "Portfolio / OMS / Basket", "pos": [960, 260], "size": [180, 66] },
+
+    { "id": "rag_ingest", "type": "messagebus", "label": "RAG Ingestion", "sublabel": "Docs + Filings + Notes", "pos": [40, 450], "size": [170, 66], "tag": "Add: Embed" },
+    { "id": "qdrant", "type": "database", "label": "Qdrant Vector DB", "sublabel": "KB + User Memory", "pos": [340, 450], "size": [180, 66], "tag": "Add: RAG" },
+    { "id": "hitl_gate", "type": "security", "label": "HITL Confirm Gate", "sublabel": "Redis Idem + Audit", "pos": [650, 450], "size": [180, 66], "tag": "Phase B/C" },
+    { "id": "mcp_write", "type": "backend", "label": "AM MCP Write", "sublabel": "3 Trade + 4 Basket", "pos": [960, 450], "size": [180, 66], "tag": "Flag Gated" }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Fin Agent & RAG Core", "wraps": ["fin_agent", "qdrant"] },
+    { "kind": "security-group", "label": "Investment Read / Write Plane (JWT Sub)", "wraps": ["mcp_read", "am_core", "hitl_gate", "mcp_write"] }
+  ],
+  "connections": [
+    { "id": "auth-client", "from": "auth", "to": "client", "label": "Bearer JWT", "variant": "security", "fromSide": "bottom", "toSide": "top", "labelDy": 54 },
+    { "id": "client-agent", "from": "client", "to": "fin_agent", "label": "Chat SSE", "variant": "emphasis" },
+    { "id": "agent-evals", "from": "fin_agent", "to": "evals", "label": "Traces + Feedback", "variant": "dashed", "fromSide": "top", "toSide": "bottom", "labelAt": [390, 174] },
+    { "id": "agent-litellm", "from": "fin_agent", "to": "litellm", "label": "LLM + Embed", "fromSide": "top", "toSide": "bottom", "labelAt": [600, 192] },
+    { "id": "litellm-tiers", "from": "litellm", "to": "llm_tiers", "label": "Plan A -> B -> C", "variant": "emphasis" },
+    { "id": "agent-mcp-read", "from": "fin_agent", "to": "mcp_read", "label": "27 Reads", "variant": "emphasis" },
+    { "id": "mcp-read-core", "from": "mcp_read", "to": "am_core", "label": "Read APIs", "variant": "emphasis" },
+    { "id": "ingest-qdrant", "from": "rag_ingest", "to": "qdrant", "label": "Upsert Vectors" },
+    { "id": "agent-qdrant", "from": "fin_agent", "to": "qdrant", "label": "Hybrid RAG", "fromSide": "bottom", "toSide": "top", "labelDy": 54 },
+    { "id": "agent-hitl", "from": "fin_agent", "to": "hitl_gate", "label": "Propose Action", "variant": "security" },
+    { "id": "hitl-mcp-write", "from": "hitl_gate", "to": "mcp_write", "label": "Confirmed Exec", "variant": "security" },
+    { "id": "mcp-write-core", "from": "mcp_write", "to": "am_core", "label": "Write APIs", "variant": "security", "fromSide": "top", "toSide": "bottom", "labelDy": -54 }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Read & Write Access",
+      "items": [
+        "Phase A: Add 5 basket reads to reach 27 MCP read tools",
+        "Phase B: Build 3 trade writes + Redis HITL confirm gate",
+        "Phase C: Add 4 basket mutates behind AI_WRITE_TOOLS_ENABLED"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "RAG, Embeddings & Vector DB",
+      "items": [
+        "Replace stripped Chroma with cluster Qdrant (:6333)",
+        "Serve embeddings via LiteLLM to keep prod Docker slim",
+        "Scope user memory by JWT sub; keep live figures in MCP"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Fallback LLMs & Evals",
+      "items": [
+        "Harden 3-tier chain (Llama, Gemini, DeepSeek) for SSE",
+        "Add circuit breaker + complexity-based tier routing",
+        "Wire Langfuse CI golden evals, RAGAS, and /feedback scores"
+      ]
+    }
+  ]
+}

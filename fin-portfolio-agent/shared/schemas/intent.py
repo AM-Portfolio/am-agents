@@ -18,6 +18,7 @@ class WidgetId:
     RISK_METRICS       = "RISK_METRICS"
     PERFORMANCE_CHART  = "PERFORMANCE_CHART"
     ORDER_PREVIEW      = "ORDER_PREVIEW"
+    ACTION_CONFIRM     = "ACTION_CONFIRM"
 
 
 
@@ -35,3 +36,4 @@ class AiIntentResponse(BaseModel):
     toolsUsed: List[str] = []
     traceId: str
     tokensUsed: int = 0
+    routedDomain: Optional[str] = None  # domain chosen by the router (None when routing is off/unavailable)

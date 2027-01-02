@@ -1,0 +1,276 @@
+{
+  "version": "1.0.0",
+  "description": "Fin Agents 2.0 starter eval set — 30 prompts across 5 read domains (Portfolio, Market, Trade, Analysis, Basket).",
+  "cases": [
+    {
+      "id": "port-01",
+      "domain": "portfolio",
+      "phase": "baseline",
+      "prompt": "Summarize my portfolio value and total P&L",
+      "expected_tool": "get_portfolio_summary",
+      "requires_user_id": true,
+      "must_not_call": ["place_order", "get_market_movers"]
+    },
+    {
+      "id": "port-02",
+      "domain": "portfolio",
+      "phase": "baseline",
+      "prompt": "List all holdings in my portfolio",
+      "expected_tool": "get_holdings_list",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "port-03",
+      "domain": "portfolio",
+      "phase": "baseline",
+      "prompt": "How much RELIANCE do I hold and what is my average buy price?",
+      "expected_tool": "get_holding_detail",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "port-04",
+      "domain": "portfolio",
+      "phase": "baseline",
+      "prompt": "Show overview cards for all my portfolios",
+      "expected_tool": "get_portfolio_overviews",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "port-05",
+      "domain": "portfolio",
+      "phase": "baseline",
+      "prompt": "Open portfolio details for portfolio ID 11111111-1111-1111-1111-111111111111",
+      "expected_tool": "get_portfolio_by_id",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "port-06",
+      "domain": "portfolio",
+      "phase": "baseline",
+      "prompt": "Give me advanced analytics for my portfolio over the last 6 months",
+      "expected_tool": "get_portfolio_advanced_analytics",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "mkt-01",
+      "domain": "market",
+      "phase": "baseline",
+      "prompt": "What is the live LTP of TCS?",
+      "expected_tool": "get_stock_quote",
+      "requires_user_id": false,
+      "must_not_call": ["get_holding_detail", "place_order"]
+    },
+    {
+      "id": "mkt-02",
+      "domain": "market",
+      "phase": "baseline",
+      "prompt": "Search for HDFC ETFs and stocks",
+      "expected_tool": "search_instruments",
+      "requires_user_id": false,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "mkt-03",
+      "domain": "market",
+      "phase": "baseline",
+      "prompt": "Show weekly historical OHLCV data for INFY",
+      "expected_tool": "get_historical_data",
+      "requires_user_id": false,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "mkt-04",
+      "domain": "market",
+      "phase": "baseline",
+      "prompt": "Who are today's top Nifty 50 gainers?",
+      "expected_tool": "get_market_movers",
+      "requires_user_id": false,
+      "must_not_call": ["get_top_movers"]
+    },
+    {
+      "id": "mkt-05",
+      "domain": "market",
+      "phase": "baseline",
+      "prompt": "How are market sectors performing today?",
+      "expected_tool": "get_sector_performance",
+      "requires_user_id": false,
+      "must_not_call": ["get_sector_allocation"]
+    },
+    {
+      "id": "mkt-06",
+      "domain": "market",
+      "phase": "baseline",
+      "prompt": "Where are NIFTY and SENSEX trading right now?",
+      "expected_tool": "get_indices_data",
+      "requires_user_id": false,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "trd-01",
+      "domain": "trade",
+      "phase": "baseline",
+      "prompt": "Show my recent buys and sells",
+      "expected_tool": "get_recent_activity",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "trd-02",
+      "domain": "trade",
+      "phase": "baseline",
+      "prompt": "Show my full trade history for RELIANCE",
+      "expected_tool": "get_trade_history",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "trd-03",
+      "domain": "trade",
+      "phase": "baseline",
+      "prompt": "What is my unrealised P&L on open positions?",
+      "expected_tool": "get_unrealised_pnl",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "trd-04",
+      "domain": "trade",
+      "phase": "baseline",
+      "prompt": "Filter my completed trades for HDFCBANK",
+      "expected_tool": "filter_trades",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "trd-05",
+      "domain": "trade",
+      "phase": "baseline",
+      "prompt": "List all my trades between 2026-01-01 and 2026-03-31",
+      "expected_tool": "get_trades_by_date_range",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "trd-06",
+      "domain": "trade",
+      "phase": "baseline",
+      "prompt": "Show aggregate trade metrics for my main trade portfolio",
+      "expected_tool": "get_trade_metrics",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "trd-07",
+      "domain": "trade",
+      "phase": "baseline",
+      "prompt": "Show trade portfolio summaries for my account",
+      "expected_tool": "get_trade_portfolio_summaries",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "ana-01",
+      "domain": "analysis",
+      "phase": "baseline",
+      "prompt": "Which stocks are my top gainers in my portfolio?",
+      "expected_tool": "get_top_movers",
+      "requires_user_id": true,
+      "must_not_call": ["get_market_movers"]
+    },
+    {
+      "id": "ana-02",
+      "domain": "analysis",
+      "phase": "baseline",
+      "prompt": "What is my portfolio sector allocation?",
+      "expected_tool": "get_sector_allocation",
+      "requires_user_id": true,
+      "must_not_call": ["get_sector_performance"]
+    },
+    {
+      "id": "ana-03",
+      "domain": "analysis",
+      "phase": "baseline",
+      "prompt": "Break down my holdings by large, mid, and small cap",
+      "expected_tool": "get_market_cap_allocation",
+      "requires_user_id": true,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "ana-04",
+      "domain": "analysis",
+      "phase": "baseline",
+      "prompt": "Show the worst performing stocks in my book",
+      "expected_tool": "get_top_movers",
+      "requires_user_id": true,
+      "must_not_call": ["get_market_movers"]
+    },
+    {
+      "id": "ana-05",
+      "domain": "analysis",
+      "phase": "baseline",
+      "prompt": "Am I overweight in IT or Banking in my portfolio?",
+      "expected_tool": "get_sector_allocation",
+      "requires_user_id": true,
+      "must_not_call": ["get_sector_performance"]
+    },
+    {
+      "id": "bsk-01",
+      "domain": "basket",
+      "phase": "phase-a",
+      "prompt": "Show basket opportunities that complement my portfolio",
+      "expected_tool": "get_basket_opportunities",
+      "requires_user_id": true,
+      "must_not_call": ["create_basket"]
+    },
+    {
+      "id": "bsk-02",
+      "domain": "basket",
+      "phase": "phase-a",
+      "prompt": "What is my current basket and stock exposure?",
+      "expected_tool": "get_basket_exposure",
+      "requires_user_id": true,
+      "must_not_call": ["create_basket"]
+    },
+    {
+      "id": "bsk-03",
+      "domain": "basket",
+      "phase": "phase-a",
+      "prompt": "Show target allocations for my investment baskets",
+      "expected_tool": "get_basket_allocations",
+      "requires_user_id": true,
+      "must_not_call": ["rebalance_basket"]
+    },
+    {
+      "id": "bsk-04",
+      "domain": "basket",
+      "phase": "phase-a",
+      "prompt": "Preview the ETF basket before I invest",
+      "expected_tool": "get_basket_preview",
+      "requires_user_id": false,
+      "must_not_call": ["create_basket"]
+    },
+    {
+      "id": "bsk-05",
+      "domain": "basket",
+      "phase": "phase-a",
+      "prompt": "Calculate share quantities if I invest ₹1,00,000 in this basket",
+      "expected_tool": "calculate_basket_quantities",
+      "requires_user_id": false,
+      "must_not_call": ["place_order"]
+    },
+    {
+      "id": "bsk-06",
+      "domain": "basket",
+      "phase": "phase-a",
+      "prompt": "Which curated baskets match my current holdings?",
+      "expected_tool": "get_basket_opportunities",
+      "requires_user_id": true,
+      "must_not_call": ["create_basket", "place_order"]
+    }
+  ]
+}

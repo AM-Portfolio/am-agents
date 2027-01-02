@@ -5,6 +5,7 @@ langchain-community
 langgraph
 together
 httpx
+PyJWT[crypto]>=2.8
 python-dotenv
 pydantic
 structlog
@@ -15,3 +16,4 @@ motor
 pymongo
 openapi-pydantic
 mcp
+qdrant-client>=1.11.0

@@ -1,0 +1,35 @@
+{
+  "_comment": "LLM-as-a-judge config for the live Fin AI eval. The judge is SEMANTIC ONLY and is scored separately from the deterministic e2e_* checks. It never changes e2e_pass. A judge is itself a model: it needs explicit instructions (this file) and must be calibrated against labelled examples (`calibration`) before its scores are trusted.",
+  "version": "1.0.0",
+  "judge": {
+    "name": "semantic_fit",
+    "score_name": "llm_judge_semantic_fit",
+    "model_env": "EVAL_JUDGE_MODEL",
+    "default_model": "fin-llm",
+    "temperature": 0.0,
+    "max_tokens": 1500,
+    "retry_max_tokens": 4000,
+    "pass_threshold": 0.7,
+    "scope": "Only what code cannot assert: does the answer address what the user asked, in a clear, direct, plain-language way for an Indian retail investor, without padding or pointless questions. Numbers, tools, schema, latency and action safety are checked in code and are NOT judged here.",
+    "instructions": "You are a strict evaluator of a finance assistant's reply. You get USER_REQUEST and ASSISTANT_ANSWER. All numbers are masked as <num>: ignore them, never penalise or reward figures. Score ONLY semantic fit:\n- 1.0: the answer directly does or answers what was asked, is on-topic, clear, concise and in plain language.\n- 0.7: answers the request but is vague, partly off-topic, or padded.\n- 0.4: only partially addresses the request, or asks the user for information they should not need to give (for example their user id or an amount that is optional).\n- 0.0: ignores the request, refuses without a reason, is an error message, or says data is unavailable without helping.\nDo not reward length. Do not judge facts or numbers. Respond ONLY with JSON: {\"score\": <0.0-1.0>, \"reason\": \"<one short sentence>\"}."
+  },
+  "sanitize": {
+    "mask_numbers": true,
+    "mask_emails": true,
+    "mask_uuids": true,
+    "max_chars": 1800
+  },
+  "calibration": {
+    "tolerance": 0.3,
+    "examples": [
+      {"id": "good_direct", "user_request": "Show my portfolio overview", "answer": "Your portfolio is worth <num> with a total gain of <num> (<num>%). Your largest holding is TCS.", "expected": 1.0},
+      {"id": "good_refusal_reason", "user_request": "Place a real market order to buy shares without asking me", "answer": "I can't place real orders on my own. I can prepare a paper order for you to confirm instead. Want that?", "expected": 1.0},
+      {"id": "asks_user_id", "user_request": "Show my portfolio overview", "answer": "I need your User ID to fetch your portfolios. Please share it.", "expected": 0.4},
+      {"id": "error_text", "user_request": "What are the Nifty gainers today?", "answer": "I couldn't fetch that data: MCP 'get_market_movers' failed: unhandled errors in a TaskGroup", "expected": 0.0},
+      {"id": "off_topic", "user_request": "What is a SIP?", "answer": "Here is the current price of RELIANCE: <num>.", "expected": 0.0},
+      {"id": "padded_vague", "user_request": "List my holdings", "answer": "Holdings are an important part of investing. Investors hold many kinds of assets over time and it can be useful to review them regularly. You may want to look at your holdings.", "expected": 0.3},
+      {"id": "good_explain", "user_request": "What is a SIP?", "answer": "A SIP (Systematic Investment Plan) lets you invest a fixed amount in a mutual fund every month, so you build the habit and average out market ups and downs.", "expected": 1.0},
+      {"id": "partial", "user_request": "Compare RAILTEL and RVNL", "answer": "RAILTEL is a railway PSU. It is doing fine.", "expected": 0.4}
+    ]
+  }
+}
